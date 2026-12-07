@@ -1,6 +1,6 @@
 [project]
 name = "geometryhelpers"
-version = "0.4.6"
+version = "0.4.7"
 license = "MIT"
 description = "Helpers for geometry-related workflows"
 authors = [{ name = "chourmo", email = "vincenttinet@icloud.com" }]
@@ -18,7 +18,7 @@ preview = ["pixi-build"]
 
 [tool.pixi.package]
 name = "geometryhelpers"
-version = "0.4.6"
+version = "0.4.7"
 
 [tool.pixi.dependencies]
 python = ">=3.11,<3.15"
