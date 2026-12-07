@@ -1,5 +1,6 @@
 import geopandas as gpd
 import numpy as np
+import pytest
 from shapely.geometry import LineString
 
 from geometryhelpers import linear_positions
@@ -50,3 +51,28 @@ def test_linear_positions_can_use_a_length_column(projected_crs):
 
     assert result["_from"].tolist() == [0.0, 2.0]
     assert result["_to"].tolist() == [2.0, 5.0]
+
+
+@pytest.mark.parametrize("id_dtype", ["int64", "int64[pyarrow]", "string[pyarrow]"])
+@pytest.mark.parametrize("length_dtype", ["float64", "double[pyarrow]"])
+def test_linear_positions_last_group_with_nullable_dtypes(
+    projected_crs, id_dtype, length_dtype
+):
+    lengths = [10.0, 30.0, 5.0, 1.0, 1.0, 2.0]
+    lines = gpd.GeoDataFrame(
+        {
+            "route": [1, 1, 2, 3, 3, 3],
+            "length_m": lengths,
+            "geometry": [LineString([(0, 0), (x, 0)]) for x in lengths],
+        },
+        crs=projected_crs,
+    ).astype({"route": id_dtype, "length_m": length_dtype})
+
+    result = linear_positions(lines, "route", length="length_m")
+
+    np.testing.assert_allclose(
+        result["_from"].astype(float), [0.0, 0.25, 0.0, 0.0, 0.25, 0.5], rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        result["_to"].astype(float), [0.25, 1.0, 1.0, 0.25, 0.5, 1.0], rtol=1e-6
+    )

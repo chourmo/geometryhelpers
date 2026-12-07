@@ -5,11 +5,13 @@ from .validation import is_linestring
 
 def _linear_positions_fast_path(res, id, relative):
     """Compute positions when IDs are sorted and groups are contiguous."""
-    group_start = res[id].ne(res[id].shift())
+    # with nullable dtypes (pyarrow), comparing to the shifted NA gives NA:
+    # the first and last rows always start and end a group
+    group_start = res[id].ne(res[id].shift()).fillna(True).astype(bool)
     cumulative = res["_to"].cumsum()
     offsets = cumulative.shift(1).where(group_start).ffill().fillna(0)
     res["_to"] = cumulative - offsets
-    group_end = res[id].ne(res[id].shift(-1))
+    group_end = res[id].ne(res[id].shift(-1)).fillna(True).astype(bool)
     group_max = res["_to"].where(group_end).bfill()
 
     if relative:
