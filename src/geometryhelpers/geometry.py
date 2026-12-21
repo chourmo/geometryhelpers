@@ -1,5 +1,6 @@
 import geopandas as gpd
 import listandstruct as ls
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import shapely as sh
@@ -65,16 +66,66 @@ def connect_points(pt1: gpd.GeoSeries, pt2: gpd.GeoSeries) -> gpd.GeoSeries:
     return geoms
 
 
-def first_point(geometry):
-    xy = geometry.get_coordinates()
-    xy = xy.loc[~xy.index.duplicated(keep="first")]
-    return Points(xy["x"], xy["y"], crs=geometry.crs)
+# shapely geometry type ids
+_POINT, _LINESTRING, _LINEARRING, _MULTILINESTRING = 0, 1, 2, 5
+_MISSING = -1
 
 
-def last_point(geometry):
-    xy = geometry.get_coordinates()
-    xy = xy.loc[~xy.index.duplicated(keep="last")]
-    return Points(xy["x"], xy["y"], crs=geometry.crs)
+def _end_point(geometry: gpd.GeoSeries, position: int) -> gpd.GeoSeries:
+    """First (position 0) or last (position -1) point of each geometry, by
+    position: the result has the index and the length of geometry."""
+    if isinstance(geometry, gpd.GeoDataFrame):
+        geometry = geometry.geometry
+    if not isinstance(geometry, gpd.GeoSeries):
+        raise TypeError("geometry must be a GeoSeries or a GeoDataFrame")
+
+    geoms = geometry.to_numpy()
+    types = sh.get_type_id(geoms)
+    allowed = (_MISSING, _POINT, _LINESTRING, _LINEARRING, _MULTILINESTRING)
+    wrong = ~np.isin(types, allowed)
+    if wrong.any():
+        found = pd.unique(sh.get_type_id(geoms[wrong]))
+        names = sorted({sh.GeometryType(t).name for t in found})
+        raise TypeError(
+            f"geometry must be Points, LineStrings or MultiLineStrings, found {names}"
+        )
+
+    # MultiLineStrings: the first point of their first part, or the last
+    # point of their last part
+    multi = types == _MULTILINESTRING
+    if multi.any():
+        geoms = geoms.copy()
+        geoms[multi] = sh.get_geometry(geoms[multi], position)
+
+    # None for points, missing and empty geometries
+    points = sh.get_point(geoms, position)
+    is_point = types == _POINT
+    points[is_point] = geoms[is_point]
+    points[sh.is_empty(points)] = None
+
+    return gpd.GeoSeries(
+        points, index=geometry.index, crs=geometry.crs, name=geometry.name
+    )
+
+
+def first_point(geometry: gpd.GeoSeries) -> gpd.GeoSeries:
+    """First point of each geometry, by position: same index and length as
+    geometry, even with duplicated index labels.
+
+    LineStrings give their first point, MultiLineStrings the first point of
+    their first part, Points themselves, missing or empty geometries None.
+    Other geometry types raise a TypeError."""
+    return _end_point(geometry, 0)
+
+
+def last_point(geometry: gpd.GeoSeries) -> gpd.GeoSeries:
+    """Last point of each geometry, by position: same index and length as
+    geometry, even with duplicated index labels.
+
+    LineStrings give their last point, MultiLineStrings the last point of
+    their last part, Points themselves, missing or empty geometries None.
+    Other geometry types raise a TypeError."""
+    return _end_point(geometry, -1)
 
 
 def _homogenize_bounds(bounds: pd.DataFrame) -> pd.DataFrame:
