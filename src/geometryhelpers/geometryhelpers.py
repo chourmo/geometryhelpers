@@ -2,6 +2,7 @@ import math
 import numbers
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import shapely as sh
 
@@ -117,7 +118,43 @@ def pairs_by_distance(
         pairs = pairs.set_geometry("link_geometry", crs=ref.crs)
 
     return pairs.set_index(["ref_id", "other_id"], append=False)
-	
+
+
+def _column(df: pd.DataFrame, name: str, side: str) -> pd.Series:
+    if name not in df.columns:
+        raise ValueError(f"{name} is not a column of {side}")
+    return df[name]
+
+
+def _same_keys(left, right, columns, li, ri) -> np.ndarray:
+    """True for the pairs (li, ri) with equal values in all columns; a missing
+    value is never equal"""
+    columns = [columns] if isinstance(columns, str) else list(columns)
+    same = np.ones(len(li), dtype=bool)
+    for col in columns:
+        lv = _column(left, col, "left")
+        rv = _column(right, col, "right")
+        # integer codes shared by both sides: comparing them is much faster
+        # than comparing values
+        codes, _ = pd.factorize(pd.concat([lv, rv], ignore_index=True))
+        lc, rc = codes[: len(lv)][li], codes[len(lv) :][ri]
+        same &= (lc == rc) & (lc >= 0)
+    return same
+
+
+def _index_levels(index: pd.Index, positions, prefix: str = ""):
+    """Values and names of the levels of index at positions, unnamed levels
+    named "index" (or "level_i" for a MultiIndex)"""
+    values, names = [], []
+    for i in range(index.nlevels):
+        name = index.names[i]
+        if name is None:
+            name = "index" if index.nlevels == 1 else f"level_{i}"
+        values.append(index.get_level_values(i)[positions])
+        names.append(prefix + str(name))
+    return values, names
+
+
 def pairs(
     left,
     distance,
@@ -128,97 +165,124 @@ def pairs(
     prefix="to_",
     line_geometry=False,
 ):
-    """Find pairs between origins and destinations
+    """Find the pairs of geometries within a distance of each other
 
     Args:
-        left : Points GeoDataframe of origins, use origin crs for distance calculation
-        distance : int or column name in origins of distances, in origin crs units
-        right : optional GeoDataFrame of destination. If None, use origin
-        right_distance : optional column name in destination to use as distance
-        filter_distance : optional, if max_distance and destination_distance are column name, use 'lowest' or 'highest' value
-        drop_same : optional column name, drop identical values
-        prefix: string added as prefix to destination column names
-        line_geometry: boolean, add a linestring between pairs, with origin crs
+        left : GeoDataFrame of origins, in a projected CRS: distances are
+            computed in its units
+        distance : number, or column name in left of a distance per origin
+        right : optional GeoDataFrame of destinations, projected to the CRS of
+            left if needed. If None, pairs of left with itself, each row with
+            itself included
+        right_distance : optional column name in right of a distance per
+            destination. distance must then be a column name, and a pair is
+            kept within the lowest (filter_distance="lowest") or the highest
+            ("highest") of its two distances
+        filter_distance : "lowest" or "highest", used with right_distance
+        drop_same : optional column name or list of column names: drop the
+            pairs with equal values on both sides, in all these columns
+            (missing values are never equal), before computing distances
+        prefix : added to the column names of right and to the names of its
+            index levels
+        line_geometry : add line_geometry, the shortest line between the
+            geometries of each pair
 
-    Returns : a GeoDataframe with from and to stops, from and to point geometries and distance columns"""
-
+    Returns:
+        GeoDataFrame of pairs, ordered by origin, indexed by the index of left
+        and the index of right with prefix (unnamed levels named "index"),
+        with the columns of left, the columns of right with prefix, and their
+        distance. Its geometry is the one of left.
+    """
     if not isinstance(left, gpd.GeoDataFrame):
-        raise TypeError("origin must be a GeoDataFrame")
+        raise TypeError("left must be a GeoDataFrame")
     if right is not None and not isinstance(right, gpd.GeoDataFrame):
-        raise TypeError("destination must be a GeoDataFrame")
+        raise TypeError("right must be a GeoDataFrame")
     if left.crs is None:
-        raise ValueError("origin must have a CRS")
+        raise ValueError("left must have a CRS")
     if right is not None and right.crs is None:
-        raise ValueError("destination must have a CRS")
-
+        raise ValueError("right must have a CRS")
+    # right is projected to the CRS of left: only left needs a projected CRS
     if left.crs.is_geographic:
         raise TypeError(
-            f"left crs {left.crs} can not be geographic for distance calculation"
+            f"left CRS {left.crs} can not be geographic for distance calculation"
         )
-
-    if right is not None and right.crs.is_geographic:
-        raise TypeError(
-            f"destination crs {left.crs} can not be geographic for distance calculation"
-        )
-
-    geom = left.geometry.name
-    to_geom = prefix + geom
-    crs = left.crs
-
-    # transfer origins
-    df = left.copy()
-
-    if right is None:
-        df_dest = left.copy()
-    elif right.crs == crs:
-        df_dest = right.copy()
-    else:
-        df_dest = right.to_crs(crs)
-
-    if df_dest.index.name is None:
-        right_index = "index_right"
-    else:
-        right_index = df_dest.index.name + "_right"
-
-    # transfer destinations
-    df_dest = df_dest.rename({"from_stop": "stop"}).add_prefix(prefix, axis=1)
-
-    # copy stop_geometry as sjoin does not keep it in results
-    to_geom = prefix + geom
-    df_dest = df_dest.set_geometry(to_geom, crs=crs)
-    df_dest["temp_geometry"] = df_dest[to_geom].copy()
-    df_dest = df_dest.set_geometry("temp_geometry")
-
-    if right_distance is None:
-        pairs = gpd.sjoin(df, df_dest, "inner", "dwithin", distance=distance)
-    elif not isinstance(distance, str):
+    if filter_distance not in ("lowest", "highest"):
+        raise ValueError('filter_distance must be "lowest" or "highest"')
+    if right_distance is not None and not isinstance(distance, str):
         raise ValueError(
-            "If right_distance is set, distance must be a column name in left dataframe"
+            "If right_distance is set, distance must be a column name in left"
         )
+
+    crs = left.crs
+    if right is None:
+        right = left
+    elif right.crs != crs:
+        right = right.to_crs(crs)
+
+    if isinstance(distance, str):
+        left_d = _column(left, distance, "left").to_numpy(dtype=float)
     else:
-        _maxdist = max(left[distance].max(), right[right_distance].max())
-        pairs = gpd.sjoin(df, df_dest, "inner", "dwithin", distance=_maxdist)
+        left_d = np.full(len(left), float(distance))
 
-    pairs = pairs.set_geometry(geom, crs=crs)
-    pairs = pairs.reset_index(drop=True).drop(columns=right_index)
-    pairs["distance"] = pairs[geom].distance(pairs[to_geom])
+    # search radius of each origin
+    right_d = None
+    query = left_d
+    if right_distance is not None:
+        right_d = _column(right, right_distance, "right").to_numpy(dtype=float)
+        if filter_distance == "highest" and len(right_d):
+            query = np.fmax(left_d, np.nanmax(right_d))
 
-    if right_distance is not None and filter_distance == "lowest":
-        pairs = pairs.loc[
-            pairs["distance"] <= pairs[[distance, prefix + right_distance]].min(axis=1)
-        ]
-    elif right_distance is not None and filter_distance == "highest":
-        pairs = pairs.loc[
-            pairs["distance"] <= pairs[[distance, prefix + right_distance]].max(axis=1)
-        ]
+    # positions of the pairs: the spatial index gives positions, whatever the
+    # index names of left and right. shapely's tree, not geopandas' sindex:
+    # sorting all the results there is the slowest part
+    rows = np.flatnonzero(np.isfinite(query) & (query >= 0))
+    left_geoms = left.geometry.to_numpy()
+    right_geoms = right.geometry.to_numpy()
+    tree = sh.STRtree(right_geoms)
+    li, ri = tree.query(left_geoms[rows], predicate="dwithin", distance=query[rows])
+    if len(li) and np.any(np.diff(li) < 0):
+        order = np.argsort(li, kind="stable")
+        li, ri = li[order], ri[order]
+    li = rows[li]
+
+    # same key on both sides: dropped before computing any distance
+    if drop_same is not None:
+        keep = ~_same_keys(left, right, drop_same, li, ri)
+        li, ri = li[keep], ri[keep]
+
+    dist = sh.distance(left_geoms[li], right_geoms[ri])
+    if right_d is not None:
+        bound = np.fmin if filter_distance == "lowest" else np.fmax
+        keep = dist <= bound(left_d[li], right_d[ri])
+        li, ri, dist = li[keep], ri[keep], dist[keep]
+
+    _left = pd.DataFrame(left).iloc[li].reset_index(drop=True)
+    _right = pd.DataFrame(right).iloc[ri].reset_index(drop=True).add_prefix(prefix)
+    added = {"distance", "line_geometry"} if line_geometry else {"distance"}
+    clash = (set(_left.columns) & set(_right.columns)) | (
+        added & (set(_left.columns) | set(_right.columns))
+    )
+    if clash:
+        raise ValueError(
+            f"Columns {sorted(clash)} are in both sides or in the result: "
+            "rename them or change prefix"
+        )
+
+    res = pd.concat([_left, _right], axis=1)
+    res["distance"] = dist
+    left_values, left_names = _index_levels(left.index, li)
+    right_values, right_names = _index_levels(right.index, ri, prefix)
+    res.index = pd.MultiIndex.from_arrays(
+        left_values + right_values, names=left_names + right_names
+    )
+    res = gpd.GeoDataFrame(res, geometry=left.geometry.name, crs=crs)
 
     if line_geometry:
-        pairs["line_geometry"] = pairs[geom].shortest_line(pairs[to_geom])
-
-    if drop_same is None:
-        return pairs
-
-    return pairs.loc[pairs[drop_same] != pairs[prefix + drop_same]].copy()
+        to_geom = prefix + right.geometry.name
+        res["line_geometry"] = res.geometry.shortest_line(
+            gpd.GeoSeries(res[to_geom], crs=crs)
+        )
+    return res
 
 
 def points_at_interval(
