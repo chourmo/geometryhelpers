@@ -76,3 +76,72 @@ def test_linear_positions_last_group_with_nullable_dtypes(
     np.testing.assert_allclose(
         result["_to"].astype(float), [0.25, 1.0, 1.0, 0.25, 0.5, 1.0], rtol=1e-6
     )
+
+
+# -------------------------------------------------------------------------------------
+# line_substrings
+
+
+def test_line_substrings_matches_shapely(projected_crs):
+    from shapely.ops import substring
+
+    from geometryhelpers import line_substrings
+
+    lines = [
+        LineString([(0, 0), (10, 0), (10, 10), (0, 10)]),
+        LineString([(0, 0), (3, 4)]),
+        LineString([(0, 0), (5, 0), (5, 0), (5, 5)]),
+    ]
+    parts = [
+        (0, 0, 0.0, 1.0),
+        (1, 0, 0.1, 0.5),
+        (2, 0, 1 / 3, 2 / 3),
+        (3, 0, 0.5, 0.5),
+        (4, 1, 0.25, 0.75),
+        (5, 2, 0.0, 0.5),
+        (6, 2, 0.5, 1.0),
+        (7, 2, 0.2, 0.7),
+    ]
+    geoms = gpd.GeoSeries(
+        [lines[li] for _, li, _, _ in parts],
+        index=[10 + i for i, *_ in parts],
+        crs=projected_crs,
+    )
+    start = np.array([p[2] for p in parts])
+    end = np.array([p[3] for p in parts])
+    res = line_substrings(geoms, start, end)
+
+    assert list(res.index) == list(geoms.index)
+    assert res.crs == geoms.crs
+    for got, (_, li, s, e) in zip(res, parts, strict=True):
+        expected = substring(lines[li], s, e, normalized=True)
+        assert got.geom_type == "LineString"
+        assert got.length == pytest.approx(expected.length)
+        # shapely gives a point for a part of zero length
+        assert got.hausdorff_distance(expected) < 1e-9
+    # the inner vertices are kept
+    assert list(res.iloc[1].coords) == [(3.0, 0.0), (10.0, 0.0), (10.0, 5.0)]
+    # zero length: two equal points
+    assert list(res.iloc[3].coords) == [(10.0, 5.0), (10.0, 5.0)]
+
+
+def test_line_substrings_z_and_absolute(projected_crs):
+    from geometryhelpers import line_substrings
+
+    geoms = gpd.GeoSeries(
+        [LineString([(0, 0, 0), (10, 0, 10), (20, 0, 10)])] * 2, crs=projected_crs
+    )
+    res = line_substrings(geoms, [5, 12], [15, 50], normalized=False)
+    assert list(res.iloc[0].coords) == [(5, 0, 5), (10, 0, 10), (15, 0, 10)]
+    # end clipped to the line
+    assert list(res.iloc[1].coords) == [(12, 0, 10), (20, 0, 10)]
+
+
+def test_line_substrings_errors(projected_crs):
+    from geometryhelpers import line_substrings
+
+    geoms = gpd.GeoSeries([LineString([(0, 0), (1, 0)])], crs=projected_crs)
+    with pytest.raises(ValueError, match="greater"):
+        line_substrings(geoms, [0.6], [0.4])
+    with pytest.raises(ValueError, match="length"):
+        line_substrings(geoms, [0.1, 0.2], [0.5, 0.6])

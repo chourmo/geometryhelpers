@@ -26,3 +26,6 @@ pixi run test
   latitude/longitude coordinates.
 - Line sampling helpers accept both `LineString` and `MultiLineString`
   geometries.
+- `line_substrings` cuts lines between two positions (fractions of the 2D
+  length, or distances), vectorized, with Z interpolated; it accepts
+  `LineString` only.
