@@ -18,7 +18,7 @@ from .geometryhelpers import (
     points_at_interval,
     vectors_on_lines,
 )
-from .linear import linear_positions
+from .linear import line_substrings, linear_positions
 from .match import match_linestrings
 from .statistics import azimuth_average, sinuosity, slope_average
 from .validation import is_linestring, is_point, is_polygon
@@ -41,6 +41,7 @@ __all__ = [
     "is_polygon",
     "last_point",
     "line_between_pts",
+    "line_substrings",
     "linear_positions",
     "match_linestrings",
     "merge",
