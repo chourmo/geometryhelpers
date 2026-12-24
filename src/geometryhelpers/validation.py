@@ -38,5 +38,6 @@ def is_geomtype(df: gpd.GeoSeries, geom_types: list[str] | str, multi: bool) -> 
         mask = geom_type == geom_types
         return mask.all()
     raise ValueError(
-        "if multi is True, geom_types must be a list of strings, if multi is False, geom_types must be a string"
+        "if multi is True, geom_types must be a list of strings, if multi is False, "
+        "geom_types must be a string"
     )

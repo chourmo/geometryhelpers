@@ -9,7 +9,10 @@ from .validation import is_linestring
 
 
 def slope_average(df: gpd.GeoSeries, decimals=1):
-    """Return the positive and negative slopes of linestrings, positive is the cumulative positive slope, negative is the cumulative negative slope, both a percentage of geometry length"""
+    """Return the positive and negative slopes of linestrings, positive is the
+    cumulative positive slope, negative is the cumulative negative slope, both a
+    percentage of geometry length
+    """
 
     if not is_linestring(df, multi=True):
         raise ValueError("Geometry must be a linestring")
@@ -58,7 +61,9 @@ def azimuth_average(df: gpd.GeoSeries, interval: int = 10, decimals: int = 0):
 
 
 def sinuosity(df: gpd.GeoSeries, decimals=0) -> pd.Series:
-    """Calculate the sinuosity index : percentage of the straight length to the true length"""
+    """Calculate the sinuosity index : percentage of the straight length to the true
+    length
+    """
     straight = points_at_interval(df, interval=0)["point_geometry"]
 
     # split first and last point

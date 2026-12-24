@@ -19,7 +19,5 @@ def test_symmetric_angle_diff_wraps_at_180_degrees():
 def test_degree_radian_round_trip():
     degrees = pa.array([0.0, 90.0, 180.0, -45.0])
     radians = degree_to_radian(degrees)
-    np.testing.assert_allclose(
-        radians.to_numpy(), [0, np.pi / 2, np.pi, -np.pi / 4]
-    )
+    np.testing.assert_allclose(radians.to_numpy(), [0, np.pi / 2, np.pi, -np.pi / 4])
     np.testing.assert_allclose(radian_to_degree(radians).to_numpy(), degrees)

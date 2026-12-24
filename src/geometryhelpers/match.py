@@ -14,17 +14,22 @@ def match_linestrings(
     geometry: bool = False,
 ) -> gpd.GeoDataFrame:
     """
-    Match two geodataframes based on direction and points at interval distance and angle.
+    Match two geodataframes based on direction and points at interval distance and
+    angle.
 
     Arguments :
         - df, other, two streets modal geodataframe, with attributes
         - interval : float, distance between points to create on the geometries
-        - distance : float, maximum distance between points from other and df to be considered a match
-        - angle : float, maximum angle difference between points to be considered a match
-        - geometry : bool, if True, a linestring geometry is created between the matched points
+        - distance : float, maximum distance between points from other and df to be
+          considered a match
+        - angle : float, maximum angle difference between points to be considered a
+          match
+        - geometry : bool, if True, a linestring geometry is created between the matched
+          points
 
     Returns :
-        a dataframe with the matched pairs and their linear positions, Multiindex is df index and other index.
+        a dataframe with the matched pairs and their linear positions, Multiindex is df
+        index and other index.
     """
 
     # validate that df and other are geodataframes of linestrings
@@ -105,7 +110,8 @@ def match_linestrings(
     cols = ["other_id", "pos_other"]
     pairs = pairs.sort_values(cols + ["_dist"]).drop_duplicates(cols, keep="first")
 
-    # keep only one pair per other_id and ref_id, keep the first one in consecutive order
+    # keep only one pair per other_id and ref_id, keep the first one in consecutive
+    # order
     mask = pairs["other_id"] == pairs["other_id"].shift(1)
     mask &= pairs["ref_id"] == pairs["ref_id"].shift(1)
     pairs = pairs.loc[~mask]
@@ -142,7 +148,8 @@ def _filter_distance(pairs, refid, posref, otherid, posother, dist):
     pairs["ismin"] = pairs.groupby(cols)[dist].transform("min")
     pairs["ismin"] = pairs[dist] == pairs["ismin"]
 
-    # do not consider equal min for first and last point as they could share an end point
+    # do not consider equal min for first and last point as they could share an end
+    # point
     pairs["dominated"] = pairs["ismin"]
     pairs["dominated"] &= ~_is_startend_point(pairs, posref, "intervals_ref")
     pairs["dominated"] &= ~_is_startend_point(pairs, posother, "intervals_other")

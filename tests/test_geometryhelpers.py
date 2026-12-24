@@ -1,6 +1,6 @@
 import geopandas as gpd
-import pytest
 import numpy as np
+import pytest
 from shapely.geometry import LineString, MultiLineString, Point
 
 from geometryhelpers import (
