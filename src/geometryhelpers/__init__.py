@@ -18,7 +18,7 @@ from .geometryhelpers import (
     points_at_interval,
     vectors_on_lines,
 )
-from .linear import line_substrings, linear_positions
+from .linear import line_substrings, linear_positions, median_line
 from .match import match_linestrings
 from .statistics import (
     azimuth_average,
@@ -51,6 +51,7 @@ __all__ = [
     "line_substrings",
     "linear_positions",
     "match_linestrings",
+    "median_line",
     "merge",
     "pairs",
     "pairs_by_distance",

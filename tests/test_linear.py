@@ -1,7 +1,9 @@
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
-from shapely.geometry import LineString
+import shapely
+from shapely.geometry import LineString, MultiLineString
 
 from geometryhelpers import linear_positions
 
@@ -145,3 +147,106 @@ def test_line_substrings_errors(projected_crs):
         line_substrings(geoms, [0.6], [0.4])
     with pytest.raises(ValueError, match="length"):
         line_substrings(geoms, [0.1, 0.2], [0.5, 0.6])
+    with pytest.raises(ValueError, match="NaN"):
+        line_substrings(geoms, [np.nan], [0.5])
+    with pytest.raises(ValueError, match="index"):
+        line_substrings(geoms, pd.Series([0.1], index=[7]), [0.5])
+    with pytest.raises(ValueError, match="LineString"):
+        line_substrings(gpd.GeoSeries([MultiLineString([[(0, 0), (1, 0)]])]), [0], [1])
+
+
+def test_line_substrings_missing_and_empty(projected_crs):
+    from geometryhelpers import line_substrings
+
+    line = LineString([(0, 0), (10, 0)])
+    geoms = gpd.GeoSeries([LineString(), line, None], crs=projected_crs)
+    res = line_substrings(geoms, [0, 0, 0], [1, 0.5, 1])
+    assert res.isna().tolist() == [True, False, True]
+    assert res.iloc[1].equals(LineString([(0, 0), (5, 0)]))
+
+
+def test_line_substrings_no_extra_vertex_at_a_vertex(projected_crs):
+    from geometryhelpers import line_substrings
+
+    # many lines: the cumulated distances have rounding errors
+    rng = np.random.default_rng(0)
+    xy = rng.normal(0, 20, (3000, 2)).cumsum(axis=0) + 600_000
+    geoms = gpd.GeoSeries(
+        shapely.linestrings(xy, indices=np.repeat(np.arange(1000), 3)),
+        crs=projected_crs,
+    )
+    coords = xy.reshape(1000, 3, 2)
+    second = np.hypot(*(coords[:, 1] - coords[:, 0]).T)
+    res = line_substrings(geoms, second, geoms.length, normalized=False)
+    assert (shapely.get_num_coordinates(res.to_numpy()) == 2).all()
+    res = line_substrings(geoms, np.zeros(1000), second, normalized=False)
+    assert (shapely.get_num_coordinates(res.to_numpy()) == 2).all()
+
+
+# median_line
+
+
+def test_median_line_between_parallel_lines(projected_crs):
+    from geometryhelpers import median_line
+
+    a = gpd.GeoSeries(
+        [LineString([(0, 0), (10, 0)]), LineString([(0, 0), (4, 3), (8, 0)])],
+        index=[3, 1],
+        crs=projected_crs,
+    )
+    b = gpd.GeoSeries(
+        [LineString([(0, 4), (5, 4), (10, 4)]), LineString([(0, 2), (4, 5), (8, 2)])],
+        index=[3, 1],
+        crs=projected_crs,
+    )
+    res = median_line(a, b)
+    assert res.index.tolist() == [3, 1]
+    assert res.crs == a.crs
+    assert res.iloc[0].equals_exact(LineString([(0, 2), (5, 2), (10, 2)]), 1e-9)
+    assert res.iloc[1].equals_exact(LineString([(0, 1), (4, 4), (8, 1)]), 1e-9)
+
+
+def test_median_line_pairs_the_same_fractions(projected_crs):
+    from geometryhelpers import median_line
+
+    # b is twice as long: its middle (10, 2) pairs with the middle of a (5, 0)
+    a = gpd.GeoSeries([LineString([(0, 0), (10, 0)])], crs=projected_crs)
+    b = gpd.GeoSeries([LineString([(0, 2), (20, 2)])], crs=projected_crs)
+    res = median_line(a, b).iloc[0]
+    assert res.equals_exact(LineString([(0, 1), (15, 1)]), 1e-9)
+    assert shapely.line_interpolate_point(res, 0.5, normalized=True).equals(
+        shapely.Point(7.5, 1)
+    )
+
+
+def test_median_line_z_missing_and_empty(projected_crs):
+    from geometryhelpers import median_line
+
+    a = gpd.GeoSeries(
+        [LineString([(0, 0, 0), (10, 0, 10)]), None, LineString()],
+        crs=projected_crs,
+    )
+    b = gpd.GeoSeries(
+        [
+            LineString([(0, 2, 2), (10, 2, 12)]),
+            LineString([(0, 0), (1, 0)]),
+            LineString([(0, 0), (1, 0)]),
+        ],
+        crs=projected_crs,
+    )
+    res = median_line(a, b)
+    assert res.isna().tolist() == [False, True, True]
+    assert res.iloc[0].has_z
+    assert res.iloc[0].equals_exact(LineString([(0, 1, 1), (10, 1, 11)]), 1e-9)
+
+
+def test_median_line_errors(projected_crs):
+    from geometryhelpers import median_line
+
+    a = gpd.GeoSeries([LineString([(0, 0), (1, 0)])], crs=projected_crs)
+    with pytest.raises(ValueError, match="index"):
+        median_line(a, a.set_axis([5]))
+    with pytest.raises(ValueError, match="CRS"):
+        median_line(a, a.set_crs(4326, allow_override=True))
+    with pytest.raises(ValueError, match="LineString"):
+        median_line(a, gpd.GeoSeries([shapely.Point(0, 0)], crs=projected_crs))

@@ -28,7 +28,11 @@ pixi run test
   geometries.
 - `line_substrings` cuts lines between two positions (fractions of the 2D
   length, or distances), vectorized, with Z interpolated; it accepts
-  `LineString` only.
+  `LineString` only, and gives a missing part for a missing or empty line.
+- `median_line` gives the line halfway between two lines of the same
+  orientation, pairing the points at the same fractions of their 2D length;
+  it is exact (its vertices come from the vertices of both lines), vectorized,
+  with Z averaged, and accepts `LineString` only.
 - `curvature` gives the curvature index of lines (2D length / distance between
   the ends - 1, 0 for a straight line), and `segment_slopes` the 2D length,
   height difference and slope of each segment of lines, without joining the
