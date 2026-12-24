@@ -15,11 +15,14 @@ def vectors_on_lines(
     interval: int,
     angle: str = "angle",
 ) -> pd.DataFrame:
-    """Return a dataframe points at a given interval on a Linestring. For the first and last points, an angle is calculated with the next or previous point respectively. For other points, the angle is calculated with the previous and next point.
+    """Return a dataframe points at a given interval on a Linestring. For the first and
+    last points, an angle is calculated with the next or previous point respectively.
+    For other points, the angle is calculated with the previous and next point.
 
     Attributes:
         df: a GeoDataFrame with a geometry column containing LineStrings.
-        interval: the interval at which to sample points along the LineString. If None, return only the first and last points
+        interval: the interval at which to sample points along the LineString. If None,
+        return only the first and last points
         angle: the name of the column to store the calculated angles.
     """
     pts = points_at_interval(df, interval, keep_content=True)
@@ -90,7 +93,9 @@ def pairs_by_distance(
     suffixes: tuple[str, str],
     geometry: bool = False,
 ) -> pd.DataFrame:
-    """Return a dataframe of pairs of points with positional id, filter the shortest distance between each pair"""
+    """Return a dataframe of pairs of points with positional id, filter the shortest
+    distance between each pair
+    """
 
     ref_suffix, other_suffix = suffixes
     ref_geoname = ref.geometry.name
@@ -288,7 +293,9 @@ def pairs(
 def points_at_interval(
     df: gpd.GeoDataFrame | gpd.GeoSeries, interval: float, keep_content: bool = False
 ):
-    """Return a point geometry at interval distance on Linestring, always include first and last point"""
+    """Return a point geometry at interval distance on Linestring, always include first
+    and last point
+    """
 
     # test if geometry type is Linestring or MultiLineString
     if not is_linestring(df, multi=True):

@@ -1,0 +1,67 @@
+# Changelog
+
+Changes of geometryhelpers, by version. Versions are published on the
+`https://prefix.dev/urbandev` conda channel.
+
+## 0.4.13 (2026-12-24)
+
+- The conda package declares all its dependencies with explicit bounds: shapely
+  was missing (it came only through geopandas), numpy, pyarrow and pyproj had
+  no bounds. The lower bounds (pandas 3.0.5, geopandas 1.2.0, numpy 2.5.1,
+  pyarrow 24.0.0, pyproj 3.7.1, shapely 2.1.1, listandstruct 0.6.1) are tested
+  by the CI in a new `oldest` environment. `[project].dependencies` lists the
+  same bounds, except listandstruct (not on PyPI).
+- Python 3.12 or later is required (was 3.11): numpy 2.5 is not built for
+  Python 3.11.
+- Development: ruff (`pixi run lint`, `pixi run format`), this changelog, and a
+  CI that checks the versions, the dependency bounds, the lint and the format,
+  and runs the tests on Linux (latest and oldest versions), macOS and Windows.
+
+## 0.4.12 (2026-12-24)
+
+- `median_line` gives the line halfway between two lines of the same
+  orientation, pairing the points at the same fractions of their 2D length.
+  It is exact (its vertices come from the vertices of both lines), vectorized,
+  with Z averaged.
+- `line_substrings`: a missing or empty line gives a missing part (an empty
+  line gave the part of the next line, or an IndexError when last); NaN
+  positions raise a ValueError; a Series of positions must have the index of
+  the lines; a position exactly at a vertex no longer adds a duplicated point.
+
+## 0.4.11 (2026-12-24)
+
+- `curvature` gives the curvature index of lines (2D length / distance between
+  the ends - 1), `segment_slopes` the 2D length, height difference and slope of
+  each segment, without joining the parts of a MultiLineString.
+
+## 0.4.10 (2026-12-23)
+
+- `line_substrings` cuts lines between two positions (fractions of the 2D
+  length, or distances), vectorized, with Z interpolated.
+
+## 0.4.9 (2026-12-21)
+
+- `pairs`: a named index on the right side no longer raises; a distance column
+  of the left side works; the result is indexed by the indices of both sides;
+  `drop_same` accepts a list of columns; a right side in a geographic CRS is
+  projected to the CRS of the left side. Faster on large inputs.
+
+## 0.4.8 (2026-12-21)
+
+- `first_point` and `last_point` keep the index and the length of the
+  geometries (missing or empty ones give None), accept MultiLineStrings and
+  Points, and keep Z coordinates.
+
+## 0.4.7 (2026-12-07)
+
+- listandstruct is bounded to `>=0.6.1,<0.7`.
+
+## 0.4.6 (2026-12-07)
+
+- `linear_positions`: the last group gets its positions with pyarrow ids.
+
+## 0.4.5 (2026-12-07)
+
+- `degree_to_radian` and `radian_to_degree` are exported.
+
+Earlier versions: see the git history.

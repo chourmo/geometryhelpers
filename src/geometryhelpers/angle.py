@@ -6,7 +6,9 @@ import pyarrow.compute as pc
 
 
 def bearing(dx, dy):
-    """Return numpy array of bearings in degrees based on difference of x and difference of y coordinates"""
+    """Return numpy array of bearings in degrees based on difference of x and difference
+    of y coordinates
+    """
     d = np.degrees(np.arctan2(dx, dy))
     return np.where(d < 0, d + 360, d)
 

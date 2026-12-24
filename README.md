@@ -15,8 +15,13 @@ For local development:
 
 ```bash
 pixi install
-pixi run test
+pixi run test             # tests, latest versions
+pixi run -e oldest pytest # tests, oldest supported versions
+pixi run lint             # ruff check
+pixi run format           # ruff format
 ```
+
+Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Notes
 
