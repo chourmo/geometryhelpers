@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.13 (2026-12-24)
 
 - The conda package declares all its dependencies with explicit bounds: shapely
   was missing (it came only through geopandas), numpy, pyarrow and pyproj had
