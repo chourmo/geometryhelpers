@@ -1,5 +1,8 @@
+from typing import NamedTuple
+
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import shapely
 
 from .validation import is_linestring
@@ -58,89 +61,224 @@ def linear_positions(df: gpd.GeoDataFrame, id, length=None, relative=True):
     return res[["_from", "_to"]]
 
 
+_MISSING = -1
+_LINESTRING = 1
+
+
+def _linestring_array(geoms, name: str) -> np.ndarray:
+    """The geometries of a GeoSeries as a numpy array, ValueError if one is not a
+    LineString or missing (faster than is_linestring)"""
+    if not isinstance(geoms, gpd.GeoSeries):
+        raise TypeError(f"{name} must be a GeoSeries")
+    values = np.asarray(geoms.array)
+    if not np.isin(shapely.get_type_id(values), [_MISSING, _LINESTRING]).all():
+        raise ValueError(f"{name} must contain LineString geometries")
+    return values
+
+
+def _positions(values, geoms: gpd.GeoSeries, name: str) -> np.ndarray:
+    """Positions as a float array of the length of geoms, a Series on the same
+    index as geoms"""
+    if isinstance(values, pd.Series) and not values.index.equals(geoms.index):
+        raise ValueError(f"{name} must have the index of geoms")
+    values = np.asarray(values, dtype="float64")
+    if values.shape != (len(geoms),):
+        raise ValueError(f"{name} must have the length of geoms")
+    if np.isnan(values).any():
+        raise ValueError(f"{name} must not contain NaN")
+    return values
+
+
+class _Vertices(NamedTuple):
+    """The vertices of LineStrings, with their 2D distance along their line"""
+
+    coords: np.ndarray  # coordinates of every vertex
+    line: np.ndarray  # line of each vertex
+    first: np.ndarray  # first vertex of each line
+    stop: np.ndarray  # vertex after the last one of each line
+    cum: np.ndarray  # distance of each vertex from the start of its line
+    length: np.ndarray  # length of each line, 0 if missing or empty
+    tol: float  # rounding error of cum
+
+
+def _vertices(values: np.ndarray, include_z: bool) -> _Vertices:
+    n = len(values)
+    count = shapely.get_num_coordinates(values)
+    coords, line = shapely.get_coordinates(
+        values, include_z=include_z, return_index=True
+    )
+    stop = np.cumsum(count)
+    first = stop - count
+    valid = count > 0
+
+    step = np.zeros(len(coords))
+    step[1:] = np.hypot(*np.diff(coords[:, :2], axis=0).T)
+    step[first[valid]] = 0.0
+    cum = np.cumsum(step)
+    # rounding error of the distances, from the cumulative sum over all lines
+    tol = 16 * np.finfo("float64").eps * (cum[-1] if len(cum) else 0.0)
+    cum -= cum[first[line]]
+    length = np.zeros(n)
+    length[valid] = cum[stop[valid] - 1]
+    return _Vertices(coords, line, first, stop, cum, length, tol)
+
+
+def _interpolate(v: _Vertices, line: np.ndarray, position: np.ndarray, vertex):
+    """Points at distance position along lines, on the segment from vertex to
+    vertex + 1 (clipped to the line)"""
+    j = np.clip(vertex, v.first[line], v.stop[line] - 2)
+    seg = v.cum[j + 1] - v.cum[j]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = np.where(seg > 0, (position - v.cum[j]) / seg, 0.0)
+    t = np.clip(t, 0, 1)[:, None]
+    return v.coords[j] + t * (v.coords[j + 1] - v.coords[j])
+
+
+def _include_z(*values: np.ndarray) -> bool:
+    """True if every non-empty geometry has Z, and there is one"""
+    found = False
+    for array in values:
+        array = array[shapely.get_num_coordinates(array) > 0]
+        if len(array) and not shapely.has_z(array).all():
+            return False
+        found = found or len(array) > 0
+    return found
+
+
 def line_substrings(
     geoms: gpd.GeoSeries, start, end, normalized: bool = True
 ) -> gpd.GeoSeries:
     """Parts of lines between two positions along them, vectorized.
 
-    Each row gives a line and the start and end positions of the part, measured
-    along the 2D length of the line (as shapely length), from 0 to 1 if normalized,
-    else in the units of the crs. Positions are clipped to the line, and start must
-    not be greater than end. Z coordinates are interpolated if every line has
-    them. A part of zero length is a line of two equal points.
+    Each row gives a line and the start and end positions of its part, measured
+    along the 2D length of the line (as shapely length). Positions are clipped to
+    the line, and start must not be greater than end. The part keeps the vertices
+    of the line between its ends, and Z coordinates are interpolated if every
+    line has them. A part of zero length is a line of two equal points (shapely
+    ``substring`` gives a point). Missing and empty lines give a missing part.
 
-    Arguments:
-        - geoms : GeoSeries of LineString, one per part (repeat a line for several
-          parts)
-        - start, end : arrays or Series of positions, of the length of geoms
-        - normalized : True for positions as fractions of the line length
+    Parameters
+    ----------
+    geoms : geopandas.GeoSeries
+        LineString geometries, one per part: repeat a line for several parts.
+    start, end : array-like or pandas.Series
+        Positions of the ends of each part, of the length of ``geoms``, without
+        NaN. A Series must have the index of ``geoms``.
+    normalized : bool, default True
+        True for positions as fractions of the line length (0 to 1), False for
+        distances in the units of the CRS.
 
-    Returns:
-        - GeoSeries of LineString, with the index and crs of geoms
+    Returns
+    -------
+    geopandas.GeoSeries
+        LineString parts, with the index and CRS of ``geoms``.
     """
-    if not is_linestring(geoms, multi=False):
-        raise ValueError("geoms must contain LineString geometries")
-    start = np.asarray(start, dtype="float64")
-    end = np.asarray(end, dtype="float64")
-    if start.shape != (len(geoms),) or end.shape != (len(geoms),):
-        raise ValueError("start and end must have the length of geoms")
+    values = _linestring_array(geoms, "geoms")
+    start = _positions(start, geoms, "start")
+    end = _positions(end, geoms, "end")
     if (start > end).any():
         raise ValueError("start must not be greater than end")
 
-    values = geoms.to_numpy()
-    include_z = bool(shapely.has_z(values).all()) if len(values) else False
-    coords, line = shapely.get_coordinates(
-        values, include_z=include_z, return_index=True
-    )
     n = len(values)
-    # first vertex of each line, and the vertex after its last one
-    first = np.searchsorted(line, np.arange(n))
-    stop = np.append(first[1:], len(coords))
-
-    # cumulative 2D distance of the vertices along their line
-    step = np.hypot(*np.diff(coords[:, :2], axis=0).T)
-    step = np.append(0.0, step)
-    step[first] = 0.0
-    cum = np.cumsum(step)
-    cum -= cum[first][line]
-    length = cum[stop - 1]
-
+    v = _vertices(values, _include_z(values))
     if normalized:
-        start, end = start * length, end * length
-    start = np.clip(start, 0, length)
-    end = np.clip(end, 0, length)
+        start, end = start * v.length, end * v.length
+    start = np.clip(start, 0, v.length)
+    end = np.clip(end, 0, v.length)
 
-    # a monotonic key over all the vertices: the line number, then the distance
-    scale = 2 * (length.max() if n else 0) + 1
-    key = line * scale + cum
-    base = np.arange(n) * scale
-    # vertices strictly inside the part: from i0 to i1 (excluded)
-    i0 = np.clip(np.searchsorted(key, base + start, side="right"), first, stop)
-    i1 = np.clip(np.searchsorted(key, base + end, side="left"), first, stop)
+    # vertices strictly inside the part, from i0 to i1 (excluded), counted on
+    # each line (cum is sorted along a line): a vertex closer than the rounding
+    # error to an end is dropped, the end point takes its place
+    line, cum = v.line, v.cum
+    i0 = v.first + np.bincount(line[cum <= start[line] + v.tol], minlength=n)
+    i1 = v.first + np.bincount(line[cum < end[line] - v.tol], minlength=n)
     i1 = np.maximum(i1, i0)
 
-    def interpolate(position, vertex):
-        # point at position on the segment from vertex to vertex + 1
-        j = np.clip(vertex, first, stop - 2)
-        seg = cum[j + 1] - cum[j]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            t = np.where(seg > 0, (position - cum[j]) / seg, 0.0)
-        t = np.clip(t, 0, 1)[:, None]
-        return coords[j] + t * (coords[j + 1] - coords[j])
-
-    p_start = interpolate(start, i0 - 1)
-    p_end = interpolate(end, i1 - 1)
+    keep = np.flatnonzero(v.stop > v.first)
+    i0, i1 = i0[keep], i1[keep]
+    p_start = _interpolate(v, keep, start[keep], i0 - 1)
+    p_end = _interpolate(v, keep, end[keep], i1 - 1)
 
     # each part: its start point, its inner vertices, its end point
+    m = len(keep)
     inner = i1 - i0
-    count = inner + 2
-    offsets = np.append(0, np.cumsum(count))
-    out = np.empty((offsets[-1], coords.shape[1]))
+    size = inner + 2
+    offsets = np.append(0, np.cumsum(size))
+    out = np.empty((offsets[-1], v.coords.shape[1]))
     out[offsets[:-1]] = p_start
     out[offsets[1:] - 1] = p_end
-    part = np.repeat(np.arange(n), inner)
+    part = np.repeat(np.arange(m), inner)
     rank = np.arange(len(part)) - np.repeat(np.cumsum(inner) - inner, inner)
-    out[offsets[:-1][part] + 1 + rank] = coords[i0[part] + rank]
+    out[offsets[:-1][part] + 1 + rank] = v.coords[i0[part] + rank]
 
-    lines = shapely.linestrings(out, indices=np.repeat(np.arange(n), count))
-    return gpd.GeoSeries(lines, index=geoms.index, crs=geoms.crs)
+    result = np.full(n, None, dtype=object)
+    if m:
+        result[keep] = shapely.linestrings(out, indices=np.repeat(np.arange(m), size))
+    return gpd.GeoSeries(result, index=geoms.index, crs=geoms.crs)
+
+
+def median_line(a: gpd.GeoSeries, b: gpd.GeoSeries) -> gpd.GeoSeries:
+    """Line halfway between two lines, vectorized.
+
+    Each row pairs two lines with the same orientation: reverse one of them
+    first (``shapely.reverse``) if they run in opposite directions. A point at a
+    fraction of the 2D length of one line is paired with the point at the same
+    fraction of the other, and the median line joins the middles of these
+    pairs. It is exact: its vertices are the middles at the fractions of the
+    vertices of both lines, between which both lines are straight. Z
+    coordinates are averaged if every line has them. A pair with a missing or
+    empty line gives a missing line.
+
+    Parameters
+    ----------
+    a, b : geopandas.GeoSeries
+        LineString geometries, of the same length, in a projected CRS. ``b``
+        must have the index of ``a``, and the same CRS.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        LineString median lines, with the index and CRS of ``a``.
+    """
+    va = _linestring_array(a, "a")
+    vb = _linestring_array(b, "b")
+    if not b.index.equals(a.index):
+        raise ValueError("b must have the index of a")
+    if a.crs != b.crs:
+        raise ValueError("a and b must have the same CRS")
+
+    n = len(va)
+    keep = np.flatnonzero(
+        (shapely.get_num_coordinates(va) > 0) & (shapely.get_num_coordinates(vb) > 0)
+    )
+    m = len(keep)
+    result = np.full(n, None, dtype=object)
+    if m == 0:
+        return gpd.GeoSeries(result, index=a.index, crs=a.crs)
+    include_z = _include_z(va[keep], vb[keep])
+    lines = [_vertices(values[keep], include_z) for values in (va, vb)]
+
+    # fractions of the vertices of both lines, and of both ends, sorted by pair
+    pair, fraction = [np.arange(m), np.arange(m)], [np.zeros(m), np.ones(m)]
+    for v in lines:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f = v.cum / v.length[v.line]
+        pair.append(v.line)
+        fraction.append(np.where(v.length[v.line] > 0, f, 0.0))
+    pair, fraction = np.concatenate(pair), np.clip(np.concatenate(fraction), 0, 1)
+    order = np.lexsort((fraction, pair))
+    pair, fraction = pair[order], fraction[order]
+    new = np.r_[True, (pair[1:] != pair[:-1]) | (np.diff(fraction) > 1e-12)]
+    pair, fraction = pair[new], fraction[new]
+
+    middle = 0
+    for v in lines:
+        position = fraction * v.length[pair]
+        # last vertex at or before the position: count them on each line
+        scale = 2 * v.length.max() + 1
+        key = v.line * scale + v.cum
+        vertex = np.searchsorted(key, pair * scale + position, side="right") - 1
+        middle = middle + _interpolate(v, pair, position, vertex) / 2
+
+    result[keep] = shapely.linestrings(middle, indices=pair)
+    return gpd.GeoSeries(result, index=a.index, crs=a.crs)
