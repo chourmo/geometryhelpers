@@ -20,7 +20,13 @@ from .geometryhelpers import (
 )
 from .linear import line_substrings, linear_positions
 from .match import match_linestrings
-from .statistics import azimuth_average, sinuosity, slope_average
+from .statistics import (
+    azimuth_average,
+    curvature,
+    segment_slopes,
+    sinuosity,
+    slope_average,
+)
 from .validation import is_linestring, is_point, is_polygon
 
 # All imports verified against __all__ list
@@ -32,6 +38,7 @@ __all__ = [
     "azimuth_average",
     "bearing",
     "connect_points",
+    "curvature",
     "degree_to_radian",
     "first_point",
     "geographic_distance",
@@ -50,6 +57,7 @@ __all__ = [
     "points_at_interval",
     "pythagore_distance",
     "radian_to_degree",
+    "segment_slopes",
     "sinuosity",
     "slope_average",
     "vectors_on_lines",

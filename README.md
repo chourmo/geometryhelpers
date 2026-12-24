@@ -29,3 +29,7 @@ pixi run test
 - `line_substrings` cuts lines between two positions (fractions of the 2D
   length, or distances), vectorized, with Z interpolated; it accepts
   `LineString` only.
+- `curvature` gives the curvature index of lines (2D length / distance between
+  the ends - 1, 0 for a straight line), and `segment_slopes` the 2D length,
+  height difference and slope of each segment of lines, without joining the
+  parts of a `MultiLineString`.
