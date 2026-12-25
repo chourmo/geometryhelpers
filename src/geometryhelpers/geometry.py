@@ -71,14 +71,13 @@ _POINT, _LINESTRING, _LINEARRING, _MULTILINESTRING = 0, 1, 2, 5
 _MISSING = -1
 
 
-def _end_point(geometry: gpd.GeoSeries, position: int) -> gpd.GeoSeries:
-    """First (position 0) or last (position -1) point of each geometry, by
-    position: the result has the index and the length of geometry."""
+def _end_geometries(geometry) -> tuple[gpd.GeoSeries, np.ndarray, np.ndarray]:
+    """The GeoSeries, its geometries and their type ids; TypeError unless Points,
+    LineStrings, MultiLineStrings or missing"""
     if isinstance(geometry, gpd.GeoDataFrame):
         geometry = geometry.geometry
     if not isinstance(geometry, gpd.GeoSeries):
         raise TypeError("geometry must be a GeoSeries or a GeoDataFrame")
-
     geoms = geometry.to_numpy()
     types = sh.get_type_id(geoms)
     allowed = (_MISSING, _POINT, _LINESTRING, _LINEARRING, _MULTILINESTRING)
@@ -89,6 +88,62 @@ def _end_point(geometry: gpd.GeoSeries, position: int) -> gpd.GeoSeries:
         raise TypeError(
             f"geometry must be Points, LineStrings or MultiLineStrings, found {names}"
         )
+    return geometry, geoms, types
+
+
+def end_coordinates(geometry: gpd.GeoSeries, include_z: bool = False) -> pd.DataFrame:
+    """Coordinates of the first and last points of each geometry, by position.
+
+    Faster than first_point and last_point when the coordinates are enough: no
+    point geometry is created (creating the points is most of their time).
+    LineStrings give their ends, MultiLineStrings the first point of their first
+    part and the last point of their last part, Points themselves twice.
+
+    Parameters
+    ----------
+    geometry : geopandas.GeoSeries or geopandas.GeoDataFrame
+        Points, LineStrings or MultiLineStrings.
+    include_z : bool, default False
+        Also return the Z coordinates, NaN for a geometry without Z.
+
+    Returns
+    -------
+    pandas.DataFrame
+        float64 columns ``x0``, ``y0`` (and ``z0``) of the first point, ``x1``,
+        ``y1`` (and ``z1``) of the last point, with the index of geometry (by
+        position, even with duplicated labels); NaN for missing or empty
+        geometries.
+
+    Raises
+    ------
+    TypeError
+        If geometry is not a GeoSeries or a GeoDataFrame, or has other geometry
+        types.
+    """
+    geometry, geoms, _ = _end_geometries(geometry)
+    n = len(geoms)
+    coords, idx = sh.get_coordinates(geoms, include_z=include_z, return_index=True)
+    count = np.bincount(idx, minlength=n)
+    last = np.cumsum(count) - 1
+    first = last - count + 1
+    has = count > 0
+    dim = coords.shape[1]
+    start = np.full((n, dim), np.nan)
+    end = np.full((n, dim), np.nan)
+    start[has] = coords[first[has]]
+    end[has] = coords[last[has]]
+    axes = ["x", "y", "z"][:dim]
+    return pd.DataFrame(
+        np.hstack([start, end]),
+        index=geometry.index,
+        columns=[f"{a}0" for a in axes] + [f"{a}1" for a in axes],
+    )
+
+
+def _end_point(geometry: gpd.GeoSeries, position: int) -> gpd.GeoSeries:
+    """First (position 0) or last (position -1) point of each geometry, by
+    position: the result has the index and the length of geometry."""
+    geometry, geoms, types = _end_geometries(geometry)
 
     # MultiLineStrings: the first point of their first part, or the last
     # point of their last part

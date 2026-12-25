@@ -3,6 +3,26 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `end_coordinates` gives the coordinates of the first and last points of each
+  geometry (x0, y0, x1, y1, and the Z if asked), by position, NaN for missing or
+  empty geometries: about twice as fast as `first_point` and `last_point` when
+  the coordinates are enough, as no point geometry is created.
+- `join_lines` joins lines that follow each other into one line per group
+  (some of them reversed), vectorized, with Z.
+- `extend_lines` adds a point before the start and / or after the end of lines,
+  vectorized; a point without Z gets the Z of the end of its line.
+- `split_lines` cuts lines at positions along them (absolute or normalized),
+  vectorized, with the line, rank, start and end of each part.
+- `distance_profile` gives the distance from points every step along the lines
+  of a GeoSeries to the lines of another one, row by row, and the position of
+  the nearest point along them.
+- `nearest_points` gives the nearest target point of each point, within a
+  maximum distance, with a k-d tree on the coordinates (scipy); missing or empty
+  points get NA, missing or empty targets are ignored, different CRS raise.
+- scipy is required (1.18.0 or later).
+
 ## 0.4.13 (2026-12-24)
 
 - The conda package declares all its dependencies with explicit bounds: shapely

@@ -72,3 +72,66 @@ def geographic_distance(lat1, lon1, lat2, lon2):
 
     index = lat1.index if isinstance(lat1, pd.Series) else None
     return pd.Series(np.asarray(distance), index=index)
+
+
+def nearest_points(points, targets, max_distance: float = np.inf) -> pd.DataFrame:
+    """Nearest target point of each point, in 2D, with a k-d tree on the
+    coordinates (no geometry is created).
+
+    Parameters
+    ----------
+    points, targets : geopandas.GeoSeries
+        Point geometries, in the same projected CRS; missing or empty points get
+        NA, missing or empty targets are ignored.
+    max_distance : float, default inf
+        Maximum distance; points without a target within it get NA.
+
+    Returns
+    -------
+    pandas.DataFrame
+        ``target`` (index label of the nearest target, NA without one) and
+        ``distance``, with the index of points. On equal distances, one of the
+        nearest targets.
+
+    Raises
+    ------
+    TypeError
+        If points or targets is not a GeoSeries.
+    ValueError
+        If they contain other geometries than points, or have different CRS.
+    """
+    import geopandas as gpd
+    import shapely
+    from scipy.spatial import cKDTree
+
+    valid = {}
+    for name, s in (("points", points), ("targets", targets)):
+        if not isinstance(s, gpd.GeoSeries):
+            raise TypeError(f"{name} must be a GeoSeries")
+        geoms = s.to_numpy()
+        types = shapely.get_type_id(geoms)
+        if not np.isin(types, [-1, 0]).all():
+            raise ValueError(f"{name} must contain Point geometries")
+        valid[name] = (types == 0) & ~shapely.is_empty(geoms)
+    if points.crs is not None and targets.crs is not None and points.crs != targets.crs:
+        raise ValueError("points and targets must have the same CRS")
+    target = np.full(len(points), None, dtype=object)
+    distance = np.full(len(points), np.nan)
+    tv, pv = np.flatnonzero(valid["targets"]), np.flatnonzero(valid["points"])
+    if len(tv) and len(pv):
+        tree = cKDTree(shapely.get_coordinates(targets.to_numpy()[tv]))
+        dist, pos = tree.query(
+            shapely.get_coordinates(points.to_numpy()[pv]),
+            distance_upper_bound=max_distance,
+        )
+        found = np.isfinite(dist)
+        labels = targets.index.to_numpy()[tv]
+        target[pv[found]] = labels[pos[found]]
+        distance[pv[found]] = dist[found]
+    return pd.DataFrame(
+        {
+            "target": pd.Series(target, index=points.index, dtype=object),
+            "distance": distance,
+        },
+        index=points.index,
+    )

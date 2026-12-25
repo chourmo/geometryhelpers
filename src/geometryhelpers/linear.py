@@ -282,3 +282,220 @@ def median_line(a: gpd.GeoSeries, b: gpd.GeoSeries) -> gpd.GeoSeries:
 
     result[keep] = shapely.linestrings(middle, indices=pair)
     return gpd.GeoSeries(result, index=a.index, crs=a.crs)
+
+
+def join_lines(lines: gpd.GeoSeries, group, reverse=None) -> gpd.GeoSeries:
+    """Join lines that follow each other into one line per group, vectorized.
+
+    The lines of a group are consecutive rows, in their order along the joined
+    line: the last point of a line (after its reversal) is the first point of
+    the next one, and is kept once. Z coordinates are kept if every line has
+    them.
+
+    Parameters
+    ----------
+    lines : geopandas.GeoSeries
+        LineString geometries, without missing or empty ones.
+    group : array-like
+        Group of each line, the lines of a group in consecutive rows.
+    reverse : array-like of bool, optional
+        Lines to reverse before joining them, none if None.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        One LineString per group, indexed by the groups in their order, with
+        the CRS of lines.
+    """
+    values = _linestring_array(lines, "lines")
+    if (shapely.get_num_coordinates(values) == 0).any():
+        raise ValueError("lines must not contain missing or empty geometries")
+    group = np.asarray(group)
+    if group.shape != (len(values),):
+        raise ValueError("group must have the length of lines")
+    reverse = (
+        np.zeros(len(values), dtype=bool)
+        if reverse is None
+        else np.asarray(reverse, dtype=bool)
+    )
+    if reverse.shape != (len(values),):
+        raise ValueError("reverse must have the length of lines")
+    starts = np.r_[True, group[1:] != group[:-1]] if len(group) else np.array([], bool)
+    labels = group[starts]
+    if len(pd.unique(labels)) != len(labels):
+        raise ValueError("the lines of a group must be in consecutive rows")
+    chain = np.cumsum(starts) - 1
+    include_z = bool(shapely.has_z(values).all()) if len(values) else False
+    coords, idx = shapely.get_coordinates(
+        values, include_z=include_z, return_index=True
+    )
+    count = np.bincount(idx, minlength=len(values))
+    first = np.cumsum(count) - count
+    rank = np.arange(len(idx)) - first[idx]
+    take = np.where(
+        reverse[idx], first[idx] + count[idx] - 1 - rank, np.arange(len(idx))
+    )
+    coords = coords[take]
+    keep = (rank > 0) | starts[idx]
+    joined = shapely.linestrings(coords[keep], indices=chain[idx][keep])
+    return gpd.GeoSeries(joined, index=pd.Index(labels), crs=lines.crs)
+
+
+def extend_lines(lines: gpd.GeoSeries, start=None, end=None) -> gpd.GeoSeries:
+    """Lines with a point added before their first point and / or after their
+    last point, vectorized.
+
+    Parameters
+    ----------
+    lines : geopandas.GeoSeries
+        LineString geometries.
+    start, end : geopandas.GeoSeries or array-like of points, optional
+        Point to add at the start (end) of each line, by position; missing
+        points add nothing; None for no point at all. A point without Z gets
+        the Z of the end of its line.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        The lines, with the index and CRS of lines.
+    """
+    values = _linestring_array(lines, "lines")
+    n = len(values)
+    none = np.full(n, None, dtype=object)
+    start = none if start is None else np.asarray(start, dtype=object)
+    end = none if end is None else np.asarray(end, dtype=object)
+    if start.shape != (n,) or end.shape != (n,):
+        raise ValueError("start and end must have the length of lines")
+    at_start = ~shapely.is_missing(start) & (shapely.get_num_coordinates(values) > 0)
+    at_end = ~shapely.is_missing(end) & (shapely.get_num_coordinates(values) > 0)
+    coords, idx = shapely.get_coordinates(values, include_z=True, return_index=True)
+    first = np.r_[True, idx[1:] != idx[:-1]]
+    last = np.r_[idx[1:] != idx[:-1], True]
+    line_first = np.full((n, 3), np.nan)
+    line_last = np.full((n, 3), np.nan)
+    line_first[idx[first]] = coords[first]
+    line_last[idx[last]] = coords[last]
+    pre, post = np.flatnonzero(at_start), np.flatnonzero(at_end)
+    c_pre = shapely.get_coordinates(start[pre], include_z=True)
+    c_post = shapely.get_coordinates(end[post], include_z=True)
+    c_pre[:, 2] = np.where(np.isnan(c_pre[:, 2]), line_first[pre, 2], c_pre[:, 2])
+    c_post[:, 2] = np.where(np.isnan(c_post[:, 2]), line_last[post, 2], c_post[:, 2])
+    allc = np.vstack([coords, c_pre, c_post])
+    line = np.r_[idx, pre, post]
+    rank = np.r_[
+        np.arange(len(idx)) + 1.0, np.zeros(len(pre)), np.full(len(post), np.inf)
+    ]
+    order = np.lexsort((rank, line))
+    allc, line = allc[order], line[order]
+    if np.isnan(allc[:, 2]).all():
+        allc = allc[:, :2]
+    out = values.copy()
+    touched = np.unique(line)
+    changed = np.isin(touched, np.r_[pre, post])
+    if changed.any():
+        keep = np.isin(line, touched[changed])
+        _, local = np.unique(line[keep], return_inverse=True)
+        out[touched[changed]] = shapely.linestrings(allc[keep], indices=local)
+    return gpd.GeoSeries(out, index=lines.index, crs=lines.crs)
+
+
+def split_lines(lines: gpd.GeoSeries, line, positions, normalized: bool = False):
+    """Parts of lines cut at positions along them, vectorized.
+
+    Parameters
+    ----------
+    lines : geopandas.GeoSeries
+        LineString geometries.
+    line : array-like
+        Position (row number) in lines of the line of each cut.
+    positions : array-like
+        Position of each cut along the 2D length of its line, from 0 to 1 if
+        normalized, else in the units of the CRS; positions are clipped to the
+        line.
+    normalized : bool, default False
+        True for positions as fractions of the line length.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        One row for each part of each cut line, in the order of the lines and
+        along them: ``line`` (position of the line in lines), ``part`` (rank
+        from 0), ``start`` and ``end`` (positions of the part, in the units of
+        positions), and the geometry, with the CRS of lines. Lines without cut
+        are not returned.
+    """
+    values = _linestring_array(lines, "lines")
+    line = np.asarray(line, dtype=int)
+    positions = np.asarray(positions, dtype=float)
+    if line.shape != positions.shape:
+        raise ValueError("line and positions must have the same length")
+    if len(line) and (line.min() < 0 or line.max() >= len(values)):
+        raise ValueError("line must be positions in lines")
+    order = np.lexsort((positions, line))
+    line, positions = line[order], positions[order]
+    split, n_cuts = np.unique(line, return_counts=True)
+    n_parts = n_cuts + 1
+    part_line = np.repeat(split, n_parts)
+    rank = np.arange(len(part_line)) - np.repeat(np.cumsum(n_parts) - n_parts, n_parts)
+    first = rank == 0
+    last = rank == np.repeat(n_parts - 1, n_parts)
+    full = 1.0 if normalized else None
+    length = shapely.length(values[part_line])
+    start = np.zeros(len(part_line))
+    end = np.full(len(part_line), 1.0) if normalized else length.copy()
+    start[~first] = positions
+    end[~last] = positions
+    if full is None:
+        start, end = np.clip(start, 0, length), np.clip(end, 0, length)
+    parts = line_substrings(
+        gpd.GeoSeries(values[part_line], crs=lines.crs),
+        start,
+        end,
+        normalized=normalized,
+    )
+    return gpd.GeoDataFrame(
+        {"line": part_line, "part": rank, "start": start, "end": end},
+        geometry=parts.to_numpy(),
+        crs=lines.crs,
+    )
+
+
+def distance_profile(a: gpd.GeoSeries, b: gpd.GeoSeries, step: float) -> pd.DataFrame:
+    """Distance from points every step along each line of a to the line of b in
+    the same row, vectorized.
+
+    Parameters
+    ----------
+    a, b : geopandas.GeoSeries
+        LineString geometries, of the same length (rows by position), in a
+        projected CRS.
+    step : float
+        Distance between the points along a, in the units of the CRS, greater
+        than 0; points at 0, step, 2 step... up to the length of the line.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per point: ``row`` (position of the pair), ``position`` (along
+        a), ``distance`` (to b) and ``position_b`` (of the nearest point of b,
+        along b).
+    """
+    va = _linestring_array(a, "a")
+    vb = _linestring_array(b, "b")
+    if len(va) != len(vb):
+        raise ValueError("a and b must have the same length")
+    if not np.isfinite(step) or step <= 0:
+        raise ValueError("step must be a finite number greater than 0")
+    length = shapely.length(va)
+    n = np.floor(length / step).astype(int) + 1
+    row = np.repeat(np.arange(len(va)), n)
+    position = (np.arange(len(row)) - np.repeat(np.cumsum(n) - n, n)) * step
+    points = shapely.line_interpolate_point(va[row], position)
+    return pd.DataFrame(
+        {
+            "row": row,
+            "position": position,
+            "distance": shapely.distance(points, vb[row]),
+            "position_b": shapely.line_locate_point(vb[row], points),
+        }
+    )
