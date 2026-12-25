@@ -1,11 +1,12 @@
 """Geometry helpers package."""
 
 from .angle import angle_diff, bearing, degree_to_radian, radian_to_degree
-from .distance import geographic_distance, pythagore_distance
+from .distance import geographic_distance, nearest_points, pythagore_distance
 from .geometry import (
     Linestrings,
     Points,
     connect_points,
+    end_coordinates,
     first_point,
     group_boundingbox,
     last_point,
@@ -18,7 +19,15 @@ from .geometryhelpers import (
     points_at_interval,
     vectors_on_lines,
 )
-from .linear import line_substrings, linear_positions, median_line
+from .linear import (
+    distance_profile,
+    extend_lines,
+    join_lines,
+    line_substrings,
+    linear_positions,
+    median_line,
+    split_lines,
+)
 from .match import match_linestrings
 from .statistics import (
     azimuth_average,
@@ -40,12 +49,16 @@ __all__ = [
     "connect_points",
     "curvature",
     "degree_to_radian",
+    "distance_profile",
+    "end_coordinates",
+    "extend_lines",
     "first_point",
     "geographic_distance",
     "group_boundingbox",
     "is_linestring",
     "is_point",
     "is_polygon",
+    "join_lines",
     "last_point",
     "line_between_pts",
     "line_substrings",
@@ -53,6 +66,7 @@ __all__ = [
     "match_linestrings",
     "median_line",
     "merge",
+    "nearest_points",
     "pairs",
     "pairs_by_distance",
     "points_at_interval",
@@ -61,5 +75,6 @@ __all__ = [
     "segment_slopes",
     "sinuosity",
     "slope_average",
+    "split_lines",
     "vectors_on_lines",
 ]

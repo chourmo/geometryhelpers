@@ -250,3 +250,79 @@ def test_median_line_errors(projected_crs):
         median_line(a, a.set_crs(4326, allow_override=True))
     with pytest.raises(ValueError, match="LineString"):
         median_line(a, gpd.GeoSeries([shapely.Point(0, 0)], crs=projected_crs))
+
+
+# join_lines, extend_lines, split_lines, distance_profile
+
+
+def test_join_lines(projected_crs):
+    from geometryhelpers import join_lines
+
+    lines = gpd.GeoSeries(
+        [
+            LineString([(0, 0, 0), (1, 0, 1)]),
+            LineString([(2, 0, 2), (1, 0, 1)]),  # reversed
+            LineString([(5, 5, 0), (6, 5, 0)]),
+        ],
+        crs=projected_crs,
+    )
+    res = join_lines(lines, ["a", "a", "b"], reverse=[False, True, False])
+    assert res.index.tolist() == ["a", "b"]
+    assert res.crs == lines.crs
+    assert res["a"].equals(LineString([(0, 0, 0), (1, 0, 1), (2, 0, 2)]))
+    assert res["a"].has_z
+    assert res["b"].equals(LineString([(5, 5), (6, 5)]))
+    with pytest.raises(ValueError, match="consecutive"):
+        join_lines(lines, ["a", "b", "a"])
+    with pytest.raises(ValueError, match="empty"):
+        join_lines(gpd.GeoSeries([LineString()]), [0])
+
+
+def test_extend_lines(projected_crs):
+    from geometryhelpers import extend_lines
+
+    lines = gpd.GeoSeries(
+        [LineString([(0, 0, 5), (1, 0, 6)]), LineString([(3, 3), (4, 4)])],
+        index=[7, 8],
+        crs=projected_crs,
+    )
+    res = extend_lines(
+        lines, start=[shapely.Point(-1, 0), None], end=[None, shapely.Point(5, 5)]
+    )
+    assert res.index.tolist() == [7, 8]
+    # the start point gets the Z of the first point of its line
+    assert res[7].equals_exact(LineString([(-1, 0, 5), (0, 0, 5), (1, 0, 6)]), 0)
+    assert res[8].equals(LineString([(3, 3), (4, 4), (5, 5)]))
+    assert extend_lines(lines).equals(lines)
+
+
+def test_split_lines(projected_crs):
+    from geometryhelpers import split_lines
+
+    lines = gpd.GeoSeries(
+        [LineString([(0, 0), (10, 0)]), LineString([(0, 5), (4, 5)])],
+        crs=projected_crs,
+    )
+    res = split_lines(lines, [0, 0], [7, 3])
+    assert res["line"].tolist() == [0, 0, 0]
+    assert res["part"].tolist() == [0, 1, 2]
+    assert res["start"].tolist() == [0, 3, 7]
+    assert res["end"].tolist() == [3, 7, 10]
+    assert res.geometry.length.tolist() == [3, 4, 3]
+    assert res.crs == lines.crs
+    norm = split_lines(lines, [1], [0.25], normalized=True)
+    assert norm.geometry.length.tolist() == [1, 3]
+
+
+def test_distance_profile(projected_crs):
+    from geometryhelpers import distance_profile
+
+    a = gpd.GeoSeries([LineString([(0, 0), (25, 0)])], crs=projected_crs)
+    b = gpd.GeoSeries([LineString([(0, 4), (30, 4)])], crs=projected_crs)
+    res = distance_profile(a, b, 10)
+    assert res["position"].tolist() == [0, 10, 20]
+    assert res["distance"].tolist() == [4, 4, 4]
+    assert res["position_b"].tolist() == [0, 10, 20]
+    assert res["row"].tolist() == [0, 0, 0]
+    with pytest.raises(ValueError, match="step"):
+        distance_profile(a, b, 0)

@@ -20,3 +20,42 @@ def test_geographic_distance_preserves_series_index():
 
     assert result.index.tolist() == ["paris"]
     assert result.iloc[0] == result.iloc[0]
+
+
+def test_nearest_points():
+    import geopandas as gpd
+    import shapely
+
+    from geometryhelpers import nearest_points
+
+    points = gpd.GeoSeries(
+        [shapely.Point(0, 0), shapely.Point(10, 10), shapely.Point(100, 0)],
+        index=["p", "q", "r"],
+    )
+    targets = gpd.GeoSeries(
+        [shapely.Point(1, 0), shapely.Point(10, 12)], index=[50, 60]
+    )
+    res = nearest_points(points, targets, max_distance=5)
+    assert res.index.tolist() == ["p", "q", "r"]
+    assert res["target"].tolist()[:2] == [50, 60]
+    assert pd.isna(res["target"].iloc[2])
+    assert res["distance"].tolist()[:2] == [1, 2]
+    assert np.isnan(res["distance"].iloc[2])
+
+
+def test_nearest_points_missing_and_crs():
+    import geopandas as gpd
+    import pytest
+    import shapely
+
+    from geometryhelpers import nearest_points
+
+    points = gpd.GeoSeries([None, shapely.Point(), shapely.Point(0, 0)], crs=2154)
+    targets = gpd.GeoSeries([None, shapely.Point(1, 1)], crs=2154)
+    res = nearest_points(points, targets)
+    assert res["target"].isna().tolist() == [True, True, False]
+    assert res["target"].iloc[2] == 1
+    with pytest.raises(ValueError, match="CRS"):
+        nearest_points(points, targets.set_crs(4326, allow_override=True))
+    with pytest.raises(ValueError, match="Point"):
+        nearest_points(gpd.GeoSeries([shapely.LineString([(0, 0), (1, 1)])]), targets)

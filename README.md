@@ -38,6 +38,12 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
   orientation, pairing the points at the same fractions of their 2D length;
   it is exact (its vertices come from the vertices of both lines), vectorized,
   with Z averaged, and accepts `LineString` only.
+- `end_coordinates` gives the coordinates of the ends of each line (or point)
+  without creating points, faster than `first_point` and `last_point`.
+- `join_lines`, `extend_lines` and `split_lines` join lines that follow each
+  other, add points at their ends and cut them at positions, vectorized.
+- `distance_profile` measures, every step along lines, the distance to other
+  lines; `nearest_points` finds the nearest target point (k-d tree, scipy).
 - `curvature` gives the curvature index of lines (2D length / distance between
   the ends - 1, 0 for a straight line), and `segment_slopes` the 2D length,
   height difference and slope of each segment of lines, without joining the
