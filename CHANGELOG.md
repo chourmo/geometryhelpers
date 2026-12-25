@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.14 (2026-12-25)
 
 - `end_coordinates` gives the coordinates of the first and last points of each
   geometry (x0, y0, x1, y1, and the Z if asked), by position, NaN for missing or
