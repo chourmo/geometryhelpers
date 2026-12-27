@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import shapely
-from shapely.geometry import LineString, MultiLineString
+from shapely.geometry import LineString, MultiLineString, Point, Polygon
 
 from geometryhelpers import linear_positions
 
@@ -326,3 +326,173 @@ def test_distance_profile(projected_crs):
     assert res["row"].tolist() == [0, 0, 0]
     with pytest.raises(ValueError, match="step"):
         distance_profile(a, b, 0)
+
+
+def _located(points, lines, **kwargs):
+    from geometryhelpers import locate_points
+
+    return locate_points(
+        gpd.GeoSeries(points, crs="EPSG:2154"),
+        gpd.GeoSeries(lines, index=[f"l{i}" for i in range(len(lines))], crs=2154),
+        **kwargs,
+    )
+
+
+def test_locate_points_gives_position_and_side():
+    res = _located(
+        [Point(2, 3), Point(8, -1), Point(5, 0), Point(12, 0)],
+        [LineString([(0, 0), (10, 0)])],
+    )
+    assert res["line"].tolist() == ["l0"] * 4
+    assert res["distance"].tolist() == [3, 1, 0, 2]
+    assert res["position"].tolist() == [2, 8, 5, 10]
+    assert res["side"].tolist() == [1, -1, 0, 0]
+
+
+def test_locate_points_side_follows_the_direction_and_corners():
+    res = _located([Point(2, 3)], [LineString([(10, 0), (0, 0)])])
+    assert res["side"].tolist() == [-1]
+    assert res["position"].tolist() == [8]
+    # outside of a left turn: on the right of the line
+    res = _located([Point(12, -2)], [LineString([(0, 0), (10, 0), (10, 10)])])
+    assert res["position"].tolist() == [10]
+    assert res["side"].tolist() == [-1]
+
+
+def test_locate_points_multilinestring_positions_run_over_parts():
+    lines = [
+        MultiLineString([[(0, 0), (10, 0)], [(20, 0), (30, 0)]]),
+        LineString([(0, 50), (10, 50)]),
+    ]
+    res = _located([Point(25, 1), Point(4, 49)], lines)
+    assert res["line"].tolist() == ["l0", "l1"]
+    assert res["position"].tolist() == [15, 4]
+    assert res["side"].tolist() == [1, -1]
+
+
+def test_locate_points_polygons_use_a_point_inside():
+    res = _located(
+        [Polygon([(2, 1), (6, 1), (6, 5), (2, 5)])],
+        [LineString([(0, 0), (10, 0)])],
+    )
+    assert res["distance"].tolist() == [1]
+    assert res["position"].tolist() == [4]
+    assert res["side"].tolist() == [1]
+
+
+def test_locate_points_missing_values_and_maximum_distance():
+    res = _located(
+        [Point(0, 100), None, Point(), Point(0, 1)],
+        [None, LineString(), LineString([(0, 0), (10, 0)])],
+        max_distance=5,
+    )
+    assert res["line"].tolist() == [None, None, None, "l2"]
+    assert res["side"].isna().tolist() == [True, True, True, False]
+    assert res["distance"].isna().tolist() == [True, True, True, False]
+
+
+def test_locate_points_empty_inputs():
+    assert len(_located([], [LineString([(0, 0), (1, 0)])])) == 0
+    assert _located([Point(0, 0)], [])["line"].tolist() == [None]
+
+
+def test_locate_points_rejects_bad_inputs():
+    with pytest.raises(ValueError, match="LineString"):
+        _located([Point(0, 0)], [Point(1, 1)])
+    with pytest.raises(ValueError, match="max_distance"):
+        _located([Point(0, 0)], [LineString([(0, 0), (1, 0)])], max_distance=0)
+
+
+def _rays(lines, **kwargs):
+    from geometryhelpers import perpendicular_rays
+
+    return perpendicular_rays(gpd.GeoSeries(lines, crs=2154), **kwargs)
+
+
+def test_perpendicular_rays_on_both_sides_with_offsets():
+    res = _rays(
+        [LineString([(0, 0), (10, 0)])],
+        step=4,
+        length=3,
+        start_offset=1,
+        end_offset=1,
+    )
+    assert res["position"].tolist() == [1, 1, 5, 5, 9, 9]
+    assert res["side"].tolist() == [1, -1] * 3
+    assert res.geometry.iloc[0].equals(LineString([(1, 0), (1, 3)]))
+    assert res.geometry.iloc[1].equals(LineString([(1, 0), (1, -3)]))
+    assert res.crs == "EPSG:2154"
+
+
+def test_perpendicular_rays_multilines_short_and_missing_lines():
+    res = _rays(
+        [
+            None,
+            LineString([(0, 0), (1, 0)]),
+            MultiLineString([[(0, 0), (10, 0)], [(20, 0), (20, 10)]]),
+            LineString(),
+        ],
+        step=15,
+        length=[1, 1, 2, 1],
+        start_offset=[0, 2, 0, 0],
+    )
+    assert res["row"].tolist() == [2, 2, 2, 2]
+    assert res["position"].tolist() == [0, 0, 15, 15]
+    assert res.geometry.iloc[2].equals(LineString([(20, 5), (18, 5)]))
+
+
+def test_perpendicular_rays_rejects_bad_values_and_accepts_empty_input():
+    assert len(_rays([], step=5, length=10)) == 0
+    with pytest.raises(ValueError, match="step"):
+        _rays([LineString([(0, 0), (1, 0)])], step=0, length=10)
+    with pytest.raises(ValueError, match="length"):
+        _rays([LineString([(0, 0), (1, 0)])], step=1, length=0)
+
+
+def test_ray_distances_in_a_street_between_buildings():
+    from geometryhelpers import perpendicular_rays, ray_distances
+
+    street = gpd.GeoSeries([LineString([(0, 0), (20, 0)])], crs=2154)
+    rays = perpendicular_rays(street, step=10, length=30)
+    buildings = gpd.GeoSeries(
+        [
+            Polygon([(-5, 5), (15, 5), (15, 9), (-5, 9)]),
+            Polygon([(-5, -8), (5, -8), (5, -6), (-5, -6)]),
+            Polygon([(-5, 12), (25, 12), (25, 15), (-5, 15)]),
+            # passage over the street, around the point at 20
+            Polygon([(18, -2), (22, -2), (22, 2), (18, 2)]),
+            None,
+        ],
+        index=["north", "south", "back", "bridge", "none"],
+        crs=2154,
+    )
+    res = ray_distances(rays.geometry, buildings)
+    assert res["obstacle"].tolist() == ["north", "south", "north", None, "back", None]
+    np.testing.assert_allclose(res["distance"], [5, 6, 5, np.nan, 12, np.nan])
+    assert res["covered"].tolist() == [False] * 4 + [True, True]
+
+
+def test_ray_distances_lines_bowtie_and_empty_inputs():
+    from geometryhelpers import ray_distances
+
+    rays = gpd.GeoSeries([LineString([(0, 0), (0, 10)]), None], index=[7, 8], crs=2154)
+    wall = gpd.GeoSeries([LineString([(-1, 4), (1, 4)])], crs=2154)
+    res = ray_distances(rays, wall)
+    assert res.index.tolist() == [7, 8]
+    assert res["distance"].iloc[0] == 4
+    assert not res["covered"].any()
+    bowtie = gpd.GeoSeries([Polygon([(-1, 3), (1, 5), (1, 3), (-1, 5)])], crs=2154)
+    assert ray_distances(rays, bowtie)["distance"].iloc[0] == pytest.approx(4)
+    assert ray_distances(rays, gpd.GeoSeries([], crs=2154))["distance"].isna().all()
+    assert len(ray_distances(rays.iloc[:0], wall)) == 0
+    with pytest.raises(ValueError, match="CRS"):
+        ray_distances(rays, wall.set_crs(3857, allow_override=True))
+
+
+def test_extend_lines_without_any_line():
+    from geometryhelpers import extend_lines
+
+    for lines in ([], [None], [LineString()]):
+        series = gpd.GeoSeries(lines, crs=2154)
+        result = extend_lines(series, series.copy() if not lines else [None])
+        assert len(result) == len(lines)
