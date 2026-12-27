@@ -496,3 +496,42 @@ def test_extend_lines_without_any_line():
         series = gpd.GeoSeries(lines, crs=2154)
         result = extend_lines(series, series.copy() if not lines else [None])
         assert len(result) == len(lines)
+
+
+def test_ray_distances_as_geos_on_random_shapes(projected_crs):
+    from geometryhelpers import ray_distances
+
+    rng = np.random.default_rng(0)
+    base = np.array([890_000.0, 6_250_000.0])
+    # integer coordinates: rays through corners and along edges
+    corner = base + rng.integers(0, 100, (60, 2))
+    size = rng.integers(1, 8, (60, 2))
+    boxes = shapely.box(*corner.T, *(corner + size).T)
+    ends = base + rng.integers(0, 100, (60, 2, 2))
+    holed = shapely.difference(boxes[:5], shapely.buffer(boxes[:5], -0.4))
+    shapes = gpd.GeoSeries(
+        [*boxes, *shapely.linestrings(ends), *holed, *shapely.points(ends[:10, 0])],
+        crs=projected_crs,
+    )
+    start = base + rng.integers(0, 100, (600, 2))
+    step = rng.integers(-20, 21, (600, 2))
+    step[:200, 0] = 0
+    step[200:400, 1] = 0
+    step[(step == 0).all(axis=1)] = 1
+    lines = [*shapely.linestrings(np.stack([start, start + step], axis=1))]
+    lines.append(shapely.LineString([base, base + (50, 0), base + (50, 50)]))
+    rays = gpd.GeoSeries(lines, crs=projected_crs)
+
+    res = ray_distances(rays, shapes)
+
+    origin = shapely.get_point(rays.to_numpy(), 0)
+    expected = np.full(len(rays), np.inf)
+    for shape in shapes:
+        touched = shapely.intersection(rays.to_numpy(), shape)
+        distance = shapely.distance(origin, touched)
+        inside = shape.geom_type != "LineString" and shape.geom_type != "Point"
+        if inside:
+            distance[shapely.within(origin, shape)] = np.nan
+        expected = np.fmin(expected, distance)
+    expected[np.isinf(expected)] = np.nan
+    np.testing.assert_allclose(res["distance"], expected, atol=1e-6, equal_nan=True)

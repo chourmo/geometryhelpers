@@ -64,6 +64,8 @@ def linear_positions(df: gpd.GeoDataFrame, id, length=None, relative=True):
 _MISSING = -1
 _LINESTRING = 1
 _MULTILINESTRING = 5
+# distance under which a ray touches a segment, in CRS units
+_TOLERANCE = 1e-8
 
 
 def _linestring_array(geoms, name: str) -> np.ndarray:
@@ -716,6 +718,52 @@ def perpendicular_rays(
     )
 
 
+def _cross(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    return u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+
+
+def _crossings(rays: np.ndarray, shapes: np.ndarray):
+    """(ray, shape, distance) of the two-point rays touching lines and polygon
+    outlines, computed segment by segment in numpy"""
+    none = np.empty(0, dtype="int64")
+    polygon = np.isin(shapely.get_type_id(shapes), [3, 6])
+    outlines = shapes.copy()
+    outlines[polygon] = shapely.boundary(shapes[polygon])
+    parts, owner = shapely.get_parts(outlines, return_index=True)
+    xy, part = shapely.get_coordinates(parts, return_index=True)
+    same = part[1:] == part[:-1]
+    a, b, shape = xy[:-1][same], xy[1:][same], owner[part[:-1][same]]
+    if not (len(rays) and len(a)):
+        return none, none, np.empty(0)
+
+    tree = shapely.STRtree(shapely.linestrings(np.stack([a, b], axis=1)))
+    ray, segment = tree.query(rays)
+    origin = shapely.get_coordinates(shapely.get_point(rays, 0))
+    d = (shapely.get_coordinates(shapely.get_point(rays, -1)) - origin)[ray]
+    e = (b - a)[segment]
+    q = a[segment] - origin[ray]
+    ray_size, size = np.hypot(*d.T), np.hypot(*e.T)
+    den = _cross(d, e)
+    parallel = np.abs(den) <= 1e-12 * ray_size * size
+    eps = _TOLERANCE / ray_size
+    with np.errstate(divide="ignore", invalid="ignore"):
+        along = _cross(q, e) / den
+        on = _cross(q, d) / den
+        crossed = ~parallel & (np.abs(on - 0.5) <= 0.5 + _TOLERANCE / size)
+    crossed &= (along >= -eps) & (along <= 1 + eps)
+
+    # a segment lying on the ray is touched at its first point along it
+    t0 = (q * d).sum(axis=1) / ray_size**2
+    t1 = t0 + (e * d).sum(axis=1) / ray_size**2
+    aligned = parallel & (np.abs(_cross(q, d)) <= _TOLERANCE * ray_size)
+    aligned &= (np.maximum(t0, t1) >= -eps) & (np.minimum(t0, t1) <= 1 + eps)
+    along = np.where(aligned, np.minimum(t0, t1), along)
+
+    kept = crossed | aligned
+    distance = np.clip(along[kept], 0, 1) * ray_size[kept]
+    return ray[kept], shape[segment[kept]], distance
+
+
 def ray_distances(rays: gpd.GeoSeries, obstacles: gpd.GeoSeries) -> pd.DataFrame:
     """Distance from the start of each ray to the first obstacle it touches,
     vectorized.
@@ -765,7 +813,29 @@ def ray_distances(rays: gpd.GeoSeries, obstacles: gpd.GeoSeries) -> pd.DataFrame
     if len(shapes) and len(valid):
         tree = shapely.STRtree(shapes)
         origins = shapely.get_point(values[valid], 0)
-        ray, hit = tree.query(values[valid], predicate="intersects")
+        lines = values[valid]
+        straight = shapely.get_num_coordinates(lines) == 2
+        straight &= shapely.length(lines) > 0
+        linear = np.isin(shapely.get_type_id(shapes), [1, 2, 3, 5, 6])
+
+        # straight rays against lines and polygons in numpy, other cases with GEOS
+        ray, hit, length = _crossings(lines[straight], shapes[linear])
+        ray, hit = np.flatnonzero(straight)[ray], np.flatnonzero(linear)[hit]
+        other_ray, other_hit = [], []
+        if not straight.all():
+            i, j = tree.query(lines[~straight], predicate="intersects")
+            other_ray.append(np.flatnonzero(~straight)[i])
+            other_hit.append(j)
+        if not linear.all():
+            others = shapely.STRtree(shapes[~linear])
+            i, j = others.query(lines[straight], predicate="intersects")
+            other_ray.append(np.flatnonzero(straight)[i])
+            other_hit.append(np.flatnonzero(~linear)[j])
+        if other_ray:
+            i, j = np.concatenate(other_ray), np.concatenate(other_hit)
+            touched = shapely.intersection(lines[i], shapes[j])
+            ray, hit = np.r_[ray, i], np.r_[hit, j]
+            length = np.r_[length, shapely.distance(origins[i], touched)]
 
         # polygons containing an origin
         inside_ray, inside_hit = tree.query(origins, predicate="within")
@@ -774,11 +844,9 @@ def ray_distances(rays: gpd.GeoSeries, obstacles: gpd.GeoSeries) -> pd.DataFrame
         covered[valid[inside_ray]] = True
         key = ray * len(shapes) + hit
         keep = ~np.isin(key, inside_ray * len(shapes) + inside_hit)
-        ray, hit = ray[keep], hit[keep]
+        ray, hit, length = ray[keep], hit[keep], length[keep]
 
-        touched = shapely.intersection(values[valid][ray], shapes[hit])
-        length = shapely.distance(origins[ray], touched)
-        order = np.lexsort((hit, length, ray))
+        order = np.lexsort((hit, np.round(length, 8), ray))
         first = order[np.unique(ray[order], return_index=True)[1]]
         row = valid[ray[first]]
         distance[row] = length[first]
