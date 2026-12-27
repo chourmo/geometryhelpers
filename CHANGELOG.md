@@ -3,6 +3,20 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `extend_lines` accepts an empty input or only missing lines (was an
+  `IndexError`).
+- `ray_distances` gives the distance from the start of rays to the first
+  obstacle they touch, with its index label; polygons containing the origin
+  are ignored and marked (covered), vectorized.
+- `perpendicular_rays` builds, every step along lines, the two perpendicular
+  segments (1 left, -1 right) of a given length, with offsets at both ends,
+  vectorized.
+- `locate_points` gives the nearest line of each point or polygon, with the
+  distance, the position along the line and the side (1 left, -1 right),
+  vectorized, within a maximum distance; LineString and MultiLineString lines.
+
 ## 0.4.14 (2026-12-25)
 
 - `end_coordinates` gives the coordinates of the first and last points of each

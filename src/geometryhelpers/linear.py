@@ -63,6 +63,7 @@ def linear_positions(df: gpd.GeoDataFrame, id, length=None, relative=True):
 
 _MISSING = -1
 _LINESTRING = 1
+_MULTILINESTRING = 5
 
 
 def _linestring_array(geoms, name: str) -> np.ndarray:
@@ -369,8 +370,8 @@ def extend_lines(lines: gpd.GeoSeries, start=None, end=None) -> gpd.GeoSeries:
     at_start = ~shapely.is_missing(start) & (shapely.get_num_coordinates(values) > 0)
     at_end = ~shapely.is_missing(end) & (shapely.get_num_coordinates(values) > 0)
     coords, idx = shapely.get_coordinates(values, include_z=True, return_index=True)
-    first = np.r_[True, idx[1:] != idx[:-1]]
-    last = np.r_[idx[1:] != idx[:-1], True]
+    first = np.diff(idx, prepend=-1) != 0
+    last = np.diff(idx, append=-1) != 0
     line_first = np.full((n, 3), np.nan)
     line_last = np.full((n, 3), np.nan)
     line_first[idx[first]] = coords[first]
@@ -498,4 +499,296 @@ def distance_profile(a: gpd.GeoSeries, b: gpd.GeoSeries, step: float) -> pd.Data
             "distance": shapely.distance(points, vb[row]),
             "position_b": shapely.line_locate_point(vb[row], points),
         }
+    )
+
+
+def locate_points(
+    points: gpd.GeoSeries, lines: gpd.GeoSeries, max_distance: float = np.inf
+) -> pd.DataFrame:
+    """Nearest line of each geometry, with the position along it and the side,
+    vectorized.
+
+    Parameters
+    ----------
+    points : geopandas.GeoSeries
+        Points, or any other geometries (parcels, buildings), in a projected
+        CRS. The nearest line of a geometry is the nearest to any of its parts;
+        its position and side are those of a point inside it
+        (``point_on_surface``, the point itself for a Point).
+    lines : geopandas.GeoSeries
+        LineString or MultiLineString geometries, in the same CRS; missing or
+        empty lines are ignored.
+    max_distance : float, default inf
+        Maximum distance, greater than 0; geometries without a line within it
+        get NA.
+
+    Returns
+    -------
+    pandas.DataFrame
+        With the index of points: ``line`` (index label of the nearest line),
+        ``distance``, ``position`` (along the line, over all its parts) and
+        ``side`` (1 left of the line, -1 right, following its direction, 0 on
+        the line or in its extension). Missing or empty geometries get NA. On
+        equal distances, one of the nearest lines.
+
+    Raises
+    ------
+    TypeError
+        If points or lines is not a GeoSeries.
+    ValueError
+        If lines contains other geometries than lines, the CRS differ or
+        max_distance is not greater than 0.
+    """
+    for name, series in (("points", points), ("lines", lines)):
+        if not isinstance(series, gpd.GeoSeries):
+            raise TypeError(f"{name} must be a GeoSeries")
+    if points.crs is not None and lines.crs is not None and points.crs != lines.crs:
+        raise ValueError("points and lines must have the same CRS")
+    if not max_distance > 0:
+        raise ValueError("max_distance must be greater than 0")
+    values = np.asarray(lines.array)
+    types = shapely.get_type_id(values)
+    if not np.isin(types, [_MISSING, _LINESTRING, _MULTILINESTRING]).all():
+        raise ValueError("lines must contain LineString or MultiLineString geometries")
+
+    # one row per part, so that a side is never measured across a gap
+    parts, owner = shapely.get_parts(values, return_index=True)
+    length = shapely.length(parts)
+    total = np.concatenate([[0.0], np.cumsum(length)])
+    first = np.searchsorted(owner, owner)
+    offset = total[:-1] - total[first]
+    kept = np.flatnonzero(~shapely.is_empty(parts))
+
+    geoms = np.asarray(points.array)
+    valid = np.flatnonzero(~(shapely.is_missing(geoms) | shapely.is_empty(geoms)))
+
+    line = np.full(len(geoms), None, dtype=object)
+    distance = np.full(len(geoms), np.nan)
+    position = np.full(len(geoms), np.nan)
+    side = np.zeros(len(geoms), dtype="int8")
+    missing = np.ones(len(geoms), dtype=bool)
+
+    if len(kept) and len(valid):
+        tree = shapely.STRtree(parts[kept])
+        (found, near), dist = tree.query_nearest(
+            geoms[valid],
+            max_distance=None if np.isinf(max_distance) else max_distance,
+            return_distance=True,
+            all_matches=False,
+        )
+        row, part = valid[found], kept[near]
+        inside = shapely.point_on_surface(geoms[row])
+        along = shapely.line_locate_point(parts[part], inside)
+
+        # tangent from two points around the projection
+        step = np.minimum(length[part] / 2, 1e-3)
+        before, after, foot = (
+            shapely.get_coordinates(shapely.line_interpolate_point(parts[part], at))
+            for at in (
+                np.maximum(along - step, 0),
+                np.minimum(along + step, length[part]),
+                along,
+            )
+        )
+        tangent = after - before
+        norm = np.hypot(tangent[:, 0], tangent[:, 1])
+        to_point = shapely.get_coordinates(inside) - foot
+        cross = tangent[:, 0] * to_point[:, 1] - tangent[:, 1] * to_point[:, 0]
+        offset_side = np.divide(cross, norm, out=np.zeros_like(cross), where=norm > 0)
+
+        line[row] = lines.index.to_numpy()[owner[part]]
+        distance[row] = dist
+        position[row] = offset[part] + along
+        side[row] = np.where(np.abs(offset_side) <= 1e-6, 0, np.sign(offset_side))
+        missing[row] = False
+
+    return pd.DataFrame(
+        {
+            "line": pd.Series(line, index=points.index, dtype=object),
+            "distance": distance,
+            "position": position,
+            "side": pd.arrays.IntegerArray(side, missing),
+        },
+        index=points.index,
+    )
+
+
+def _tangents(parts, length, along):
+    """Point at each position of each line, and unit tangent around it (zero for
+    a line of zero length)"""
+    step = np.minimum(length / 2, 1e-3)
+    before, after, foot = (
+        shapely.get_coordinates(shapely.line_interpolate_point(parts, at))
+        for at in (
+            np.maximum(along - step, 0),
+            np.minimum(along + step, length),
+            along,
+        )
+    )
+    tangent = after - before
+    norm = np.hypot(tangent[:, 0], tangent[:, 1])[:, None]
+    unit = np.divide(tangent, norm, out=np.zeros_like(tangent), where=norm > 0)
+    return foot, unit
+
+
+def perpendicular_rays(
+    lines: gpd.GeoSeries, step: float, length, start_offset=0.0, end_offset=0.0
+) -> gpd.GeoDataFrame:
+    """Segments perpendicular to lines, on both sides, every step along them,
+    vectorized.
+
+    Parameters
+    ----------
+    lines : geopandas.GeoSeries
+        LineString or MultiLineString geometries in a projected CRS; missing or
+        empty lines have no ray.
+    step : float
+        Distance between two rays along a line, greater than 0.
+    length : float or array
+        Length of the rays, one value or one per line, greater than 0.
+    start_offset, end_offset : float or array, default 0
+        Distance without rays at the start and at the end of each line.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Two rows per position: ``row`` (position of the line in lines),
+        ``position`` (along the line, start_offset, start_offset + step...),
+        ``side`` (1 left, -1 right, following the direction of the line) and
+        ``geometry``, from the line outwards.
+    """
+    if not isinstance(lines, gpd.GeoSeries):
+        raise TypeError("lines must be a GeoSeries")
+    values = np.asarray(lines.array)
+    types = shapely.get_type_id(values)
+    if not np.isin(types, [_MISSING, _LINESTRING, _MULTILINESTRING]).all():
+        raise ValueError("lines must contain LineString or MultiLineString geometries")
+    size, start, end = (
+        np.broadcast_to(np.asarray(v, dtype="float64"), len(values))
+        for v in (length, start_offset, end_offset)
+    )
+    if not (np.isfinite(step) and step > 0):
+        raise ValueError("step must be a finite number greater than 0")
+    if not ((size > 0).all() and (start >= 0).all() and (end >= 0).all()):
+        raise ValueError("length must be greater than 0 and offsets not negative")
+
+    parts, owner = shapely.get_parts(values, return_index=True)
+    kept = ~shapely.is_empty(parts)
+    parts, owner = parts[kept], owner[kept]
+    part_length = shapely.length(parts)
+    total = np.concatenate([[0.0], np.cumsum(part_length)])
+    begin = np.full(len(values), np.inf)
+    np.minimum.at(begin, owner, total[:-1])
+    line_length = np.bincount(owner, part_length, minlength=len(values))
+
+    span = line_length - start - end
+    used = np.isfinite(begin) & (line_length > 0) & (span >= 0)
+    count = np.where(used, np.floor(np.where(used, span, 0) / step + 1e-9) + 1, 0)
+    count = count.astype("int64")
+    row = np.repeat(np.arange(len(values)), count)
+    rank = np.arange(len(row)) - np.repeat(np.cumsum(count) - count, count)
+    position = start[row] + rank * step
+
+    # part of each position, from the cumulated length of all parts
+    at = begin[row] + position
+    part = np.clip(np.searchsorted(total, at, side="right") - 1, 0, None)
+    last = np.zeros(len(values), dtype="int64")
+    np.maximum.at(last, owner, np.arange(len(parts)))
+    part = np.minimum(part, last[row])
+    along = np.clip(at - total[part], 0, part_length[part])
+
+    if len(row):
+        foot, unit = _tangents(parts[part], part_length[part], along)
+    else:
+        foot = unit = np.empty((0, 2))
+    normal = np.column_stack([-unit[:, 1], unit[:, 0]]) * size[row][:, None]
+    side = np.tile(np.array([1, -1], dtype="int8"), len(row))
+    foot = np.repeat(foot, 2, axis=0)
+    tip = foot + np.repeat(normal, 2, axis=0) * side[:, None]
+    return gpd.GeoDataFrame(
+        {
+            "row": np.repeat(row, 2),
+            "position": np.repeat(position, 2),
+            "side": side,
+        },
+        geometry=shapely.linestrings(np.stack([foot, tip], axis=1)),
+        crs=lines.crs,
+    )
+
+
+def ray_distances(rays: gpd.GeoSeries, obstacles: gpd.GeoSeries) -> pd.DataFrame:
+    """Distance from the start of each ray to the first obstacle it touches,
+    vectorized.
+
+    Parameters
+    ----------
+    rays : geopandas.GeoSeries
+        LineString geometries, from their origin outwards (perpendicular_rays),
+        in a projected CRS.
+    obstacles : geopandas.GeoSeries
+        Geometries of any type, in the same CRS; missing or empty ones are
+        ignored. A polygon containing the origin of a ray (a building over the
+        street) is ignored for that ray, which is marked as covered.
+
+    Returns
+    -------
+    pandas.DataFrame
+        With the index of rays: ``distance`` (along the ray, NaN when nothing is
+        touched), ``obstacle`` (index label of the touched obstacle, NA without
+        one) and ``covered``.
+
+    Raises
+    ------
+    TypeError
+        If rays or obstacles is not a GeoSeries.
+    ValueError
+        If rays contains other geometries than LineStrings, or the CRS differ.
+    """
+    values = _linestring_array(rays, "rays")
+    if not isinstance(obstacles, gpd.GeoSeries):
+        raise TypeError("obstacles must be a GeoSeries")
+    if rays.crs is not None and obstacles.crs is not None and rays.crs != obstacles.crs:
+        raise ValueError("rays and obstacles must have the same CRS")
+    shapes = np.asarray(obstacles.array)
+    kept = np.flatnonzero(~(shapely.is_missing(shapes) | shapely.is_empty(shapes)))
+    shapes = shapes[kept]
+    invalid = ~shapely.is_valid(shapes)
+    if invalid.any():
+        shapes = shapes.copy()
+        shapes[invalid] = shapely.make_valid(shapes[invalid])
+    valid = np.flatnonzero(~(shapely.is_missing(values) | shapely.is_empty(values)))
+
+    distance = np.full(len(values), np.nan)
+    obstacle = np.full(len(values), None, dtype=object)
+    covered = np.zeros(len(values), dtype=bool)
+
+    if len(shapes) and len(valid):
+        tree = shapely.STRtree(shapes)
+        origins = shapely.get_point(values[valid], 0)
+        ray, hit = tree.query(values[valid], predicate="intersects")
+
+        # polygons containing an origin
+        inside_ray, inside_hit = tree.query(origins, predicate="within")
+        surface = np.isin(shapely.get_type_id(shapes[inside_hit]), [3, 6, 7])
+        inside_ray, inside_hit = inside_ray[surface], inside_hit[surface]
+        covered[valid[inside_ray]] = True
+        key = ray * len(shapes) + hit
+        keep = ~np.isin(key, inside_ray * len(shapes) + inside_hit)
+        ray, hit = ray[keep], hit[keep]
+
+        touched = shapely.intersection(values[valid][ray], shapes[hit])
+        length = shapely.distance(origins[ray], touched)
+        order = np.lexsort((hit, length, ray))
+        first = order[np.unique(ray[order], return_index=True)[1]]
+        row = valid[ray[first]]
+        distance[row] = length[first]
+        obstacle[row] = obstacles.index.to_numpy()[kept[hit[first]]]
+
+    return pd.DataFrame(
+        {
+            "distance": distance,
+            "obstacle": pd.Series(obstacle, index=rays.index, dtype=object),
+            "covered": covered,
+        },
+        index=rays.index,
     )

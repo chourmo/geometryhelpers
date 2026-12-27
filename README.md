@@ -43,7 +43,11 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - `join_lines`, `extend_lines` and `split_lines` join lines that follow each
   other, add points at their ends and cut them at positions, vectorized.
 - `distance_profile` measures, every step along lines, the distance to other
-  lines; `nearest_points` finds the nearest target point (k-d tree, scipy).
+  lines; `nearest_points` finds the nearest target point (k-d tree, scipy);
+  `locate_points` finds the nearest line of points or polygons, with the
+  position along it and the side;
+  `perpendicular_rays` builds the segments on both sides of lines every step,
+  and `ray_distances` the distance to the first obstacle they touch.
 - `curvature` gives the curvature index of lines (2D length / distance between
   the ends - 1, 0 for a straight line), and `segment_slopes` the 2D length,
   height difference and slope of each segment of lines, without joining the
