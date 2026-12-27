@@ -3,6 +3,11 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `ray_distances` is several times faster for straight rays against lines and
+  polygons: intersections computed in numpy instead of GEOS, same results.
+
 ## 0.4.15 (2026-12-27)
 
 - `extend_lines` accepts an empty input or only missing lines (was an
