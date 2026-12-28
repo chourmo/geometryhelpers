@@ -505,7 +505,7 @@ def distance_profile(a: gpd.GeoSeries, b: gpd.GeoSeries, step: float) -> pd.Data
 
 
 def locate_points(
-    points: gpd.GeoSeries, lines: gpd.GeoSeries, max_distance: float = np.inf
+    points: gpd.GeoSeries, lines: gpd.GeoSeries, max_distance: float | None = None
 ) -> pd.DataFrame:
     """Nearest line of each geometry, with the position along it and the side,
     vectorized.
@@ -520,9 +520,9 @@ def locate_points(
     lines : geopandas.GeoSeries
         LineString or MultiLineString geometries, in the same CRS; missing or
         empty lines are ignored.
-    max_distance : float, default inf
-        Maximum distance, greater than 0; geometries without a line within it
-        get NA.
+    max_distance : float, optional
+        Maximum distance, greater than 0, geometries without a line within it
+        get NA; no maximum if None.
 
     Returns
     -------
@@ -546,6 +546,8 @@ def locate_points(
             raise TypeError(f"{name} must be a GeoSeries")
     if points.crs is not None and lines.crs is not None and points.crs != lines.crs:
         raise ValueError("points and lines must have the same CRS")
+    if max_distance is None:
+        max_distance = np.inf
     if not max_distance > 0:
         raise ValueError("max_distance must be greater than 0")
     values = np.asarray(lines.array)

@@ -53,7 +53,7 @@ def test_clean_polygons_parts_and_holes():
 def test_clean_polygons_fills_all_holes():
     ring = Polygon(box(0, 0, 10, 10).exterior, [box(2, 2, 8, 8).exterior])
     nested = MultiPolygon([ring, box(4, 4, 6, 6)])
-    result = clean_polygons(series([nested]), min_hole=np.inf)
+    result = clean_polygons(series([nested]), min_hole=None)
 
     assert result.is_valid.all()
     assert result.geom_type.tolist() == ["MultiPolygon"]
@@ -166,3 +166,8 @@ def test_remove_overlaps_missing_and_covered():
     with pytest.raises(ValueError, match="cores"):
         remove_overlaps(data, [1, 2, 3], series([box(0, 0, 1, 1)]))
     assert len(remove_overlaps(series([]), [])) == 0
+
+
+def test_clean_polygons_keeps_holes_by_default():
+    ring = Polygon(box(0, 0, 10, 10).exterior, [box(2, 2, 8, 8).exterior])
+    assert clean_polygons(series([ring])).area.tolist() == [64]

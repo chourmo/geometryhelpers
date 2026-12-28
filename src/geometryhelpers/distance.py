@@ -74,7 +74,7 @@ def geographic_distance(lat1, lon1, lat2, lon2):
     return pd.Series(np.asarray(distance), index=index)
 
 
-def nearest_points(points, targets, max_distance: float = np.inf) -> pd.DataFrame:
+def nearest_points(points, targets, max_distance: float | None = None) -> pd.DataFrame:
     """Nearest target point of each point, in 2D, with a k-d tree on the
     coordinates (no geometry is created).
 
@@ -83,8 +83,9 @@ def nearest_points(points, targets, max_distance: float = np.inf) -> pd.DataFram
     points, targets : geopandas.GeoSeries
         Point geometries, in the same projected CRS; missing or empty points get
         NA, missing or empty targets are ignored.
-    max_distance : float, default inf
-        Maximum distance; points without a target within it get NA.
+    max_distance : float, optional
+        Maximum distance, points without a target within it get NA; no maximum
+        if None.
 
     Returns
     -------
@@ -122,7 +123,7 @@ def nearest_points(points, targets, max_distance: float = np.inf) -> pd.DataFram
         tree = cKDTree(shapely.get_coordinates(targets.to_numpy()[tv]))
         dist, pos = tree.query(
             shapely.get_coordinates(points.to_numpy()[pv]),
-            distance_upper_bound=max_distance,
+            distance_upper_bound=np.inf if max_distance is None else max_distance,
         )
         found = np.isfinite(dist)
         labels = targets.index.to_numpy()[tv]

@@ -6,7 +6,9 @@ Changes of geometryhelpers, by version. Versions are published on the
 ## 0.4.17 (2026-12-28)
 
 - `clean_polygons` makes geometries valid MultiPolygons, without their small
-  parts and holes.
+  parts and holes (`min_hole=None` fills all holes).
+- `nearest_points` and `locate_points` take `max_distance=None`, their new
+  default, for no maximum; `numpy.inf` still works.
 - `close_slits` closes the narrow gaps of polygons.
 - `union_by_group` unions the polygons of each group, vectorized.
 - `remove_overlaps` cuts polygons so that none overlaps another, by priority,

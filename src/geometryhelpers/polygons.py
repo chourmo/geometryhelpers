@@ -17,7 +17,7 @@ def _like(values: np.ndarray, series: gpd.GeoSeries) -> gpd.GeoSeries:
 
 
 def clean_polygons(
-    polygons: gpd.GeoSeries, min_area: float = 0.0, min_hole: float = 0.0
+    polygons: gpd.GeoSeries, min_area: float = 0.0, min_hole: float | None = 0.0
 ) -> gpd.GeoSeries:
     """Valid MultiPolygons without their small parts and holes, vectorized.
 
@@ -30,9 +30,9 @@ def clean_polygons(
         Geometries of any type.
     min_area : float, default 0
         Parts with a smaller area are dropped, in the units of the CRS.
-    min_hole : float, default 0
-        Holes with a smaller area are filled, `numpy.inf` fills all of them.
-        Parts that overlap once their holes are filled are merged.
+    min_hole : float or None, default 0
+        Holes with a smaller area are filled, None fills all of them. Parts that
+        overlap once their holes are filled are merged.
 
     Returns
     -------
@@ -52,6 +52,8 @@ def clean_polygons(
     )
     parts, index = parts[kept], index[kept]
 
+    if min_hole is None:
+        min_hole = np.inf
     filled = False
     if min_hole > 0 and len(parts):
         # the first ring of a polygon is its outline
