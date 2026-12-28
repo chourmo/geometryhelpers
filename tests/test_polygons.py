@@ -1,0 +1,168 @@
+import geopandas as gpd
+import numpy as np
+import pytest
+import shapely
+from shapely.geometry import (
+    GeometryCollection,
+    LineString,
+    MultiPolygon,
+    Polygon,
+    box,
+)
+
+from geometryhelpers import (
+    clean_polygons,
+    close_slits,
+    remove_overlaps,
+    union_by_group,
+)
+
+
+def series(geometries, crs="EPSG:3857", **kwargs):
+    return gpd.GeoSeries(geometries, crs=crs, **kwargs)
+
+
+def test_clean_polygons_parts_and_holes():
+    holes = [box(1, 1, 1.5, 1.5).exterior, box(3, 3, 6, 6).exterior]
+    with_holes = Polygon(box(0, 0, 10, 10).exterior, holes)
+    bow_tie = Polygon([(0, 0), (2, 2), (2, 0), (0, 2)])
+    mixed = GeometryCollection(
+        [
+            MultiPolygon([box(0, 0, 3, 3), box(5, 5, 5.1, 5.1)]),
+            LineString([(0, 9), (1, 9)]),
+        ]
+    )
+    data = series(
+        [with_holes, bow_tie, mixed, None, LineString([(0, 0), (1, 1)])],
+        index=[7, 7, 1, 2, 3],
+        name="shape",
+    )
+    result = clean_polygons(data, min_area=1.0, min_hole=1.0)
+
+    assert result.index.equals(data.index)
+    assert result.name == "shape"
+    assert result.crs == data.crs
+    assert result.iloc[:3].geom_type.tolist() == ["MultiPolygon"] * 3
+    assert result.iloc[3:].isna().all()
+    assert result.iloc[0].area == 100 - 9
+    assert result.iloc[1].area == 2
+    assert result.iloc[2].area == 9
+    assert result.iloc[:3].is_valid.all()
+
+
+def test_clean_polygons_fills_all_holes():
+    ring = Polygon(box(0, 0, 10, 10).exterior, [box(2, 2, 8, 8).exterior])
+    nested = MultiPolygon([ring, box(4, 4, 6, 6)])
+    result = clean_polygons(series([nested]), min_hole=np.inf)
+
+    assert result.is_valid.all()
+    assert result.geom_type.tolist() == ["MultiPolygon"]
+    assert shapely.equals(result.iloc[0], box(0, 0, 10, 10))
+
+
+def test_clean_polygons_empty():
+    assert len(clean_polygons(series([]))) == 0
+    assert clean_polygons(series([Polygon()]), min_hole=1).isna().all()
+
+
+def test_close_slits():
+    pieces = MultiPolygon([box(0, 0, 1, 1), box(1.05, 0, 2, 1)])
+    apart = MultiPolygon([box(0, 0, 1, 1), box(1.5, 0, 2, 1)])
+    result = close_slits(series([pieces, apart, None], index=[2, 1, 0]), 0.1)
+
+    assert result.index.tolist() == [2, 1, 0]
+    assert result.iloc[0].geom_type == "Polygon"
+    assert result.iloc[0].area == pytest.approx(2)
+    assert result.iloc[1].geom_type == "MultiPolygon"
+    assert result.iloc[2] is None
+    with pytest.raises(ValueError, match="positive"):
+        close_slits(series([pieces]), -1)
+
+
+def test_union_by_group():
+    data = series([box(0, 0, 2, 2), box(5, 0, 6, 1), box(1, 0, 3, 2), None, None])
+    result = union_by_group(data, ["b", "a", "b", "a", "c"])
+
+    assert result.index.tolist() == ["a", "b", "c"]
+    assert result.crs == data.crs
+    assert shapely.equals(result["a"], box(5, 0, 6, 1))
+    assert shapely.equals(result["b"], box(0, 0, 3, 2))
+    assert result["c"] is None
+
+
+def test_union_by_group_matches_dissolve():
+    rng = np.random.default_rng(1)
+    x, y = rng.uniform(0, 100, (2, 200))
+    data = series(shapely.box(x, y, x + 10, y + 10))
+    group = rng.integers(0, 10, 200)
+    expected = gpd.GeoDataFrame({"group": group}, geometry=data).dissolve("group")
+
+    result = union_by_group(data, group)
+    difference = result.symmetric_difference(expected.geometry, align=True)
+    assert difference.area.max() < 1e-6
+
+
+def test_union_by_group_checks():
+    data = series([box(0, 0, 1, 1)])
+    with pytest.raises(ValueError, match="length"):
+        union_by_group(data, [1, 2])
+    with pytest.raises(ValueError, match="missing"):
+        union_by_group(data, [np.nan])
+    assert len(union_by_group(series([]), [])) == 0
+
+
+def test_remove_overlaps_priority():
+    data = series([box(0, 0, 4, 2), box(2, 0, 6, 2)], index=["x", "y"], name="s")
+    result = remove_overlaps(data, [2, 1])
+
+    assert result.index.tolist() == ["x", "y"]
+    assert result.name == "s"
+    assert shapely.equals(result["x"], box(0, 0, 4, 2))
+    assert shapely.equals(result["y"], box(4, 0, 6, 2))
+    # equal priorities: the later row wins
+    result = remove_overlaps(data, [1, 1])
+    assert shapely.equals(result["x"], box(0, 0, 2, 2))
+
+
+def test_remove_overlaps_cores():
+    data = series([box(0, 0, 4, 2), box(2, 0, 6, 2)])
+    # the second one wins the shared area, but not the core of the first
+    result = remove_overlaps(data, [1, 2], series([box(0, 0, 3, 2), None]))
+    assert shapely.equals(result.iloc[0], box(0, 0, 3, 2))
+    assert shapely.equals(result.iloc[1], box(3, 0, 6, 2))
+    # crossing cores go to the highest priority
+    cores = series([box(0, 0, 5, 2), box(2.5, 0, 6, 2)])
+    result = remove_overlaps(data, [1, 2], cores)
+    assert shapely.equals(result.iloc[0], box(0, 0, 2.5, 2))
+    assert shapely.equals(result.iloc[1], box(2.5, 0, 6, 2))
+
+
+def test_remove_overlaps_partition():
+    rng = np.random.default_rng(2)
+    x, y = rng.uniform(0, 100, (2, 150))
+    data = series(shapely.box(x, y, x + 15, y + 15))
+    cores = series(shapely.box(x + 5, y, x + 10, y + 15))
+    result = remove_overlaps(data, rng.permutation(150), cores)
+
+    values = np.asarray(result.values)
+    i, j = shapely.STRtree(values).query(values, predicate="intersects")
+    shared = shapely.area(shapely.intersection(values[i[i < j]], values[j[i < j]]))
+    assert shared.max() < 1e-6
+    # nothing of the union is lost
+    covering = result[~result.is_empty].union_all()
+    assert covering.area == pytest.approx(data.union_all().area)
+
+
+def test_remove_overlaps_missing_and_covered():
+    data = series([box(0, 0, 1, 1), None, box(0, 0, 2, 2)])
+    result = remove_overlaps(data, [1, 2, 3])
+    assert result.iloc[0].is_empty
+    assert result.iloc[1] is None
+    assert result.iloc[2] == data.iloc[2]
+    with pytest.raises(ValueError, match="length"):
+        remove_overlaps(data, [1])
+    with pytest.raises(ValueError, match="missing"):
+        remove_overlaps(data, [1, np.nan, 2])
+    with pytest.raises(ValueError, match="cores"):
+        remove_overlaps(data, [1, 2, 3], series([box(0, 0, 1, 1)]))
+    assert len(remove_overlaps(series([]), [])) == 0

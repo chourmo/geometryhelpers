@@ -48,6 +48,9 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
   position along it and the side;
   `perpendicular_rays` builds the segments on both sides of lines every step,
   and `ray_distances` the distance to the first obstacle they touch.
+- `clean_polygons`, `close_slits` and `union_by_group` tidy and merge
+  polygons; `remove_overlaps` cuts them so that none overlaps another, by
+  priority, each one keeping an optional core.
 - `curvature` gives the curvature index of lines (2D length / distance between
   the ends - 1, 0 for a straight line), and `segment_slopes` the 2D length,
   height difference and slope of each segment of lines, without joining the
