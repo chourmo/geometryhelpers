@@ -3,6 +3,12 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `ray_distances` is faster: the pairs of a ray and a segment that only have their
+  boxes in common are left out first, and the origins are tested against prepared
+  polygons. Same results.
+
 ## 0.4.17 (2026-12-28)
 
 - `clean_polygons` makes geometries valid MultiPolygons, without their small
