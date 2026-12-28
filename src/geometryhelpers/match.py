@@ -46,9 +46,12 @@ def match_linestrings(
     sfx = ("ref", "other")
     ref_sfx, other_sfx = sfx
 
-    # Select rows from df that intersect the bounding box of other
+    # Select rows from df within distance of the bounding box of other
     bbox = other.total_bounds
-    filtered = df.cx[bbox[0] : bbox[2], bbox[1] : bbox[3]]
+    filtered = df.cx[
+        bbox[0] - distance : bbox[2] + distance,
+        bbox[1] - distance : bbox[3] + distance,
+    ]
     _l = vectors_on_lines(filtered, interval, "angle")
     _r = vectors_on_lines(other, interval, "angle")
     if other_dir == df_dir:
@@ -176,8 +179,8 @@ def _filter_directions(pairs, angle_l, angle_r, dir_l, dir_r, attrs_l, attrs_r):
 
     _l = len(pairs)
 
-    same_dir_mask = pairs[angle_l] - pairs[angle_r]
-    same_dir_mask = same_dir_mask.abs() < 90
+    # the difference of bearings wraps: 359 and 1 degrees are the same direction
+    same_dir_mask = angle_diff(pairs[angle_l], pairs[angle_r]) < 90
     same_dir_mask = same_dir_mask.astype("bool[pyarrow]")
 
     bidi_mask = _nullbool_equal(pairs[dir_l], attrs_l["bidi"])
