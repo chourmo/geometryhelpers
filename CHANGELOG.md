@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.17 (2026-12-28)
 
 - `clean_polygons` makes geometries valid MultiPolygons, without their small
   parts and holes.
