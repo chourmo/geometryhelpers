@@ -32,6 +32,7 @@ from .linear import (
     split_lines,
 )
 from .match import match_linestrings
+from .polygons import clean_polygons, close_slits, remove_overlaps, union_by_group
 from .statistics import (
     azimuth_average,
     curvature,
@@ -49,6 +50,8 @@ __all__ = [
     "angle_diff",
     "azimuth_average",
     "bearing",
+    "clean_polygons",
+    "close_slits",
     "connect_points",
     "curvature",
     "degree_to_radian",
@@ -75,6 +78,7 @@ __all__ = [
     "pairs_by_distance",
     "perpendicular_rays",
     "ray_distances",
+    "remove_overlaps",
     "points_at_interval",
     "pythagore_distance",
     "radian_to_degree",
@@ -82,5 +86,6 @@ __all__ = [
     "sinuosity",
     "slope_average",
     "split_lines",
+    "union_by_group",
     "vectors_on_lines",
 ]

@@ -3,6 +3,15 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## 0.4.17 (2026-12-28)
+
+- `clean_polygons` makes geometries valid MultiPolygons, without their small
+  parts and holes.
+- `close_slits` closes the narrow gaps of polygons.
+- `union_by_group` unions the polygons of each group, vectorized.
+- `remove_overlaps` cuts polygons so that none overlaps another, by priority,
+  each one keeping an optional core.
+
 ## 0.4.16 (2026-12-27)
 
 - `ray_distances` is several times faster for straight rays against lines and
