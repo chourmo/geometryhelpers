@@ -496,6 +496,21 @@ def test_ray_distances_lines_bowtie_and_empty_inputs():
         ray_distances(rays, wall.set_crs(3857, allow_override=True))
 
 
+def test_ray_distances_leaves_the_obstacles_untouched(monkeypatch):
+    from geometryhelpers import ray_distances
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("obstacles shared between threads must not change")
+
+    # preparing then releasing shared geometries crashed concurrent calls
+    monkeypatch.setattr(shapely, "prepare", forbidden)
+    monkeypatch.setattr(shapely, "destroy_prepared", forbidden)
+    rays = gpd.GeoSeries([LineString([(0, 0), (0, 10)])], crs=2154)
+    around = gpd.GeoSeries([shapely.box(-1, -1, 1, 1)], crs=2154)
+
+    assert ray_distances(rays, around)["covered"].all()
+
+
 def test_extend_lines_without_any_line():
     from geometryhelpers import extend_lines
 

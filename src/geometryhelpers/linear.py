@@ -67,6 +67,8 @@ _LINESTRING = 1
 _MULTILINESTRING = 5
 # distance under which a ray touches a segment, in CRS units
 _TOLERANCE = 1e-8
+# wider one of a first filter, above the rounding of large coordinates
+_SLACK = 1e-6
 
 
 def _linestring_array(geoms, name: str) -> np.ndarray:
@@ -743,10 +745,23 @@ def _crossings(rays: np.ndarray, shapes: np.ndarray):
     tree = shapely.STRtree(shapely.linestrings(np.stack([a, b], axis=1)))
     ray, segment = tree.query(rays)
     origin = shapely.get_coordinates(shapely.get_point(rays, 0))
-    d = (shapely.get_coordinates(shapely.get_point(rays, -1)) - origin)[ray]
+    direction = shapely.get_coordinates(shapely.get_point(rays, -1)) - origin
+    reach = np.hypot(*direction.T)
+
+    # most pairs only have boxes in common: keep the segments with an end on each
+    # side of the line of the ray, before the full computation
+    dx, dy = (direction / reach[:, None]).T
+    turn = dx * origin[:, 1] - dy * origin[:, 0]
+    dx, dy, turn = dx[ray], dy[ray], turn[ray]
+    left = dx * a[segment, 1] - dy * a[segment, 0] - turn
+    right = dx * b[segment, 1] - dy * b[segment, 0] - turn
+    near = (np.minimum(left, right) <= _SLACK) & (np.maximum(left, right) >= -_SLACK)
+    ray, segment = ray[near], segment[near]
+
+    d = direction[ray]
     e = (b - a)[segment]
     q = a[segment] - origin[ray]
-    ray_size, size = np.hypot(*d.T), np.hypot(*e.T)
+    ray_size, size = reach[ray], np.hypot(*e.T)
     den = _cross(d, e)
     parallel = np.abs(den) <= 1e-12 * ray_size * size
     eps = _TOLERANCE / ray_size
@@ -766,6 +781,17 @@ def _crossings(rays: np.ndarray, shapes: np.ndarray):
     kept = crossed | aligned
     distance = np.clip(along[kept], 0, 1) * ray_size[kept]
     return ray[kept], shape[segment[kept]], distance
+
+
+def _containing(tree: shapely.STRtree, shapes: np.ndarray, points: np.ndarray):
+    """(point, shape) of the points strictly inside polygons"""
+    shape = tree.query(points)[1]
+    used = np.unique(shape)
+    used = used[np.isin(shapely.get_type_id(shapes[used]), [3, 6, 7])]
+    # the tree of the points is queried with the polygons, which are prepared by
+    # the query: much faster, without changing geometries that other threads read
+    i, point = shapely.STRtree(points).query(shapes[used], predicate="contains")
+    return point, used[i]
 
 
 def ray_distances(rays: gpd.GeoSeries, obstacles: gpd.GeoSeries) -> pd.DataFrame:
@@ -842,9 +868,7 @@ def ray_distances(rays: gpd.GeoSeries, obstacles: gpd.GeoSeries) -> pd.DataFrame
             length = np.r_[length, shapely.distance(origins[i], touched)]
 
         # polygons containing an origin
-        inside_ray, inside_hit = tree.query(origins, predicate="within")
-        surface = np.isin(shapely.get_type_id(shapes[inside_hit]), [3, 6, 7])
-        inside_ray, inside_hit = inside_ray[surface], inside_hit[surface]
+        inside_ray, inside_hit = _containing(tree, shapes, origins)
         covered[valid[inside_ray]] = True
         key = ray * len(shapes) + hit
         keep = ~np.isin(key, inside_ray * len(shapes) + inside_hit)
