@@ -1,7 +1,8 @@
 import numpy as np
 import pandas as pd
+import pytest
 
-from geometryhelpers import geographic_distance
+from geometryhelpers import geographic_distance, pythagore_distance
 
 
 def test_geographic_distance_uses_wgs84_geodesic_distance():
@@ -59,3 +60,15 @@ def test_nearest_points_missing_and_crs():
         nearest_points(points, targets.set_crs(4326, allow_override=True))
     with pytest.raises(ValueError, match="Point"):
         nearest_points(gpd.GeoSeries([shapely.LineString([(0, 0), (1, 1)])]), targets)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "double[pyarrow]"])
+def test_pythagore_distance_series(dtype):
+    x = pd.Series([0.0, 1.0], index=["a", "b"], dtype=dtype)
+    result = pythagore_distance(x, x, x, x + 2, x + 3, x + 6)
+    assert result.index.tolist() == ["a", "b"]
+    assert str(result.dtype) == dtype
+    assert result.tolist() == [7, 7]
+    assert pythagore_distance(0, 0, 0, 2, 3, 6) == 7
+    with pytest.raises(ValueError, match="index"):
+        pythagore_distance(x, x, x, x.reset_index(drop=True), x, x)

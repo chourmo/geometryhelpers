@@ -52,7 +52,7 @@ def azimuth_average(df: gpd.GeoSeries, interval: int = 10, decimals: int = 0):
     dx.loc[mask] = pd.NA
     dy.loc[mask] = pd.NA
 
-    angle = pd.Series(bearing(dx, dy), index=dx.index)
+    angle = bearing(dx, dy)
     angle = angle.groupby(level=0).mean()
     angle = angle.round(decimals)
     if decimals > 0:

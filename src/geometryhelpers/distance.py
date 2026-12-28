@@ -4,7 +4,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from pyproj import Geod
 
-from .angle import degree_to_radian
+from .angle import _arrow, _like, degree_to_radian
 
 EARTH_RADIUS = 6378137.0  # in meters
 EARTH_FLATTENING = 1 / 298.257223563  # WGS-84 flattening factor
@@ -50,14 +50,32 @@ def _bowring_inverse(lat, lon):
 
 
 def pythagore_distance(X1, Y1, Z1, X2, Y2, Z2):
-    dX = pc.subtract(X2, X1)
-    dY = pc.subtract(Y2, Y1)
-    dZ = pc.subtract(Z2, Z1)
+    """Distance in 3D between two points, or pairs of points, with pyarrow compute.
+
+    Parameters
+    ----------
+    X1, Y1, Z1, X2, Y2, Z2 : float, pandas.Series or array-like
+        Coordinates of the first and second points; Series must share their index.
+
+    Returns
+    -------
+    float, pandas.Series or pyarrow.Array
+        A float for scalars, a pyarrow array for pyarrow arrays, else a Series
+        with the index of the Series inputs, Arrow-backed if one of them is.
+    """
+    inputs = (X1, Y1, Z1, X2, Y2, Z2)
+    series = [v for v in inputs if isinstance(v, pd.Series)]
+    if any(not v.index.equals(series[0].index) for v in series[1:]):
+        raise ValueError("the Series must have the same index")
+    x1, y1, z1, x2, y2, z2 = (_arrow(v) for v in inputs)
+    dX = pc.subtract(x2, x1)
+    dY = pc.subtract(y2, y1)
+    dZ = pc.subtract(z2, z1)
 
     distance = pc.sqrt(
         pc.add(pc.add(pc.multiply(dX, dX), pc.multiply(dY, dY)), pc.multiply(dZ, dZ))
     )
-    return distance
+    return _like(distance, *inputs)
 
 
 def geographic_distance(lat1, lon1, lat2, lon2):

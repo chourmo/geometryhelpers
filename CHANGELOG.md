@@ -7,6 +7,11 @@ Changes of geometryhelpers, by version. Versions are published on the
 
 - `clean_polygons` makes geometries valid MultiPolygons, without their small
   parts and holes (`min_hole=None` fills all holes).
+- `bearing` returns a Series instead of a numpy array.
+- `bearing`, `angle_diff`, `degree_to_radian`, `radian_to_degree` and
+  `pythagore_distance` give a Series with the index of their Series inputs,
+  Arrow-backed if they are. The last three failed on pandas Series, `angle_diff`
+  on Arrow-backed ones.
 - `nearest_points` and `locate_points` take `max_distance=None`, their new
   default, for no maximum; `numpy.inf` still works.
 - `close_slits` closes the narrow gaps of polygons.
