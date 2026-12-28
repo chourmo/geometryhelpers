@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.19 (2026-12-28)
 
 - fix: `match_linestrings` dropped the one way lines whose bearing and that of
   their street were on both sides of the north, as 359 and 1 degrees.
