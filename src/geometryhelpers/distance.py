@@ -4,7 +4,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from pyproj import Geod
 
-from .angle import degree_to_radian
+from ._labels import take_labels
+from .angle import _arrow, _like, degree_to_radian
 
 EARTH_RADIUS = 6378137.0  # in meters
 EARTH_FLATTENING = 1 / 298.257223563  # WGS-84 flattening factor
@@ -50,14 +51,32 @@ def _bowring_inverse(lat, lon):
 
 
 def pythagore_distance(X1, Y1, Z1, X2, Y2, Z2):
-    dX = pc.subtract(X2, X1)
-    dY = pc.subtract(Y2, Y1)
-    dZ = pc.subtract(Z2, Z1)
+    """Distance in 3D between two points, or pairs of points, with pyarrow compute.
+
+    Parameters
+    ----------
+    X1, Y1, Z1, X2, Y2, Z2 : float, pandas.Series or array-like
+        Coordinates of the first and second points; Series must share their index.
+
+    Returns
+    -------
+    float, pandas.Series or pyarrow.Array
+        A float for scalars, a pyarrow array for pyarrow arrays, else a Series
+        with the index of the Series inputs, Arrow-backed if one of them is.
+    """
+    inputs = (X1, Y1, Z1, X2, Y2, Z2)
+    series = [v for v in inputs if isinstance(v, pd.Series)]
+    if any(not v.index.equals(series[0].index) for v in series[1:]):
+        raise ValueError("the Series must have the same index")
+    x1, y1, z1, x2, y2, z2 = (_arrow(v) for v in inputs)
+    dX = pc.subtract(x2, x1)
+    dY = pc.subtract(y2, y1)
+    dZ = pc.subtract(z2, z1)
 
     distance = pc.sqrt(
         pc.add(pc.add(pc.multiply(dX, dX), pc.multiply(dY, dY)), pc.multiply(dZ, dZ))
     )
-    return distance
+    return _like(distance, *inputs)
 
 
 def geographic_distance(lat1, lon1, lat2, lon2):
@@ -74,7 +93,7 @@ def geographic_distance(lat1, lon1, lat2, lon2):
     return pd.Series(np.asarray(distance), index=index)
 
 
-def nearest_points(points, targets, max_distance: float = np.inf) -> pd.DataFrame:
+def nearest_points(points, targets, max_distance: float | None = None) -> pd.DataFrame:
     """Nearest target point of each point, in 2D, with a k-d tree on the
     coordinates (no geometry is created).
 
@@ -83,15 +102,16 @@ def nearest_points(points, targets, max_distance: float = np.inf) -> pd.DataFram
     points, targets : geopandas.GeoSeries
         Point geometries, in the same projected CRS; missing or empty points get
         NA, missing or empty targets are ignored.
-    max_distance : float, default inf
-        Maximum distance; points without a target within it get NA.
+    max_distance : float, optional
+        Maximum distance, points without a target within it get NA; no maximum
+        if None.
 
     Returns
     -------
     pandas.DataFrame
-        ``target`` (index label of the nearest target, NA without one) and
-        ``distance``, with the index of points. On equal distances, one of the
-        nearest targets.
+        ``target`` (index label of the nearest target, NA without one,
+        Arrow-backed) and ``distance``, with the index of points. On equal
+        distances, one of the nearest targets.
 
     Raises
     ------
@@ -115,22 +135,21 @@ def nearest_points(points, targets, max_distance: float = np.inf) -> pd.DataFram
         valid[name] = (types == 0) & ~shapely.is_empty(geoms)
     if points.crs is not None and targets.crs is not None and points.crs != targets.crs:
         raise ValueError("points and targets must have the same CRS")
-    target = np.full(len(points), None, dtype=object)
+    target = np.full(len(points), -1)
     distance = np.full(len(points), np.nan)
     tv, pv = np.flatnonzero(valid["targets"]), np.flatnonzero(valid["points"])
     if len(tv) and len(pv):
         tree = cKDTree(shapely.get_coordinates(targets.to_numpy()[tv]))
         dist, pos = tree.query(
             shapely.get_coordinates(points.to_numpy()[pv]),
-            distance_upper_bound=max_distance,
+            distance_upper_bound=np.inf if max_distance is None else max_distance,
         )
         found = np.isfinite(dist)
-        labels = targets.index.to_numpy()[tv]
-        target[pv[found]] = labels[pos[found]]
+        target[pv[found]] = tv[pos[found]]
         distance[pv[found]] = dist[found]
     return pd.DataFrame(
         {
-            "target": pd.Series(target, index=points.index, dtype=object),
+            "target": take_labels(targets.index, target, points.index),
             "distance": distance,
         },
         index=points.index,
