@@ -3,6 +3,13 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- fix: `match_linestrings` dropped the one way lines whose bearing and that of
+  their street were on both sides of the north, as 359 and 1 degrees.
+- fix: `match_linestrings` left out the streets within `distance` of the lines but
+  outside their bounding box.
+
 ## 0.4.18 (2026-12-28)
 
 - `ray_distances` is faster: the pairs of a ray and a segment that only have their
