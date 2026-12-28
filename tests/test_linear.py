@@ -386,14 +386,14 @@ def test_locate_points_missing_values_and_maximum_distance():
         [None, LineString(), LineString([(0, 0), (10, 0)])],
         max_distance=5,
     )
-    assert res["line"].tolist() == [None, None, None, "l2"]
+    assert res["line"].tolist() == [pd.NA, pd.NA, pd.NA, "l2"]
     assert res["side"].isna().tolist() == [True, True, True, False]
     assert res["distance"].isna().tolist() == [True, True, True, False]
 
 
 def test_locate_points_empty_inputs():
     assert len(_located([], [LineString([(0, 0), (1, 0)])])) == 0
-    assert _located([Point(0, 0)], [])["line"].tolist() == [None]
+    assert _located([Point(0, 0)], [])["line"].tolist() == [pd.NA]
 
 
 def test_locate_points_rejects_bad_inputs():
@@ -467,7 +467,14 @@ def test_ray_distances_in_a_street_between_buildings():
         crs=2154,
     )
     res = ray_distances(rays.geometry, buildings)
-    assert res["obstacle"].tolist() == ["north", "south", "north", None, "back", None]
+    assert res["obstacle"].tolist() == [
+        "north",
+        "south",
+        "north",
+        pd.NA,
+        "back",
+        pd.NA,
+    ]
     np.testing.assert_allclose(res["distance"], [5, 6, 5, np.nan, 12, np.nan])
     assert res["covered"].tolist() == [False] * 4 + [True, True]
 

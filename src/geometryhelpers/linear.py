@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
+from ._labels import take_labels
 from .validation import is_linestring
 
 
@@ -527,7 +528,8 @@ def locate_points(
     Returns
     -------
     pandas.DataFrame
-        With the index of points: ``line`` (index label of the nearest line),
+        With the index of points: ``line`` (index label of the nearest line,
+        Arrow-backed),
         ``distance``, ``position`` (along the line, over all its parts) and
         ``side`` (1 left of the line, -1 right, following its direction, 0 on
         the line or in its extension). Missing or empty geometries get NA. On
@@ -566,7 +568,7 @@ def locate_points(
     geoms = np.asarray(points.array)
     valid = np.flatnonzero(~(shapely.is_missing(geoms) | shapely.is_empty(geoms)))
 
-    line = np.full(len(geoms), None, dtype=object)
+    line = np.full(len(geoms), -1)
     distance = np.full(len(geoms), np.nan)
     position = np.full(len(geoms), np.nan)
     side = np.zeros(len(geoms), dtype="int8")
@@ -600,7 +602,7 @@ def locate_points(
         cross = tangent[:, 0] * to_point[:, 1] - tangent[:, 1] * to_point[:, 0]
         offset_side = np.divide(cross, norm, out=np.zeros_like(cross), where=norm > 0)
 
-        line[row] = lines.index.to_numpy()[owner[part]]
+        line[row] = owner[part]
         distance[row] = dist
         position[row] = offset[part] + along
         side[row] = np.where(np.abs(offset_side) <= 1e-6, 0, np.sign(offset_side))
@@ -608,7 +610,7 @@ def locate_points(
 
     return pd.DataFrame(
         {
-            "line": pd.Series(line, index=points.index, dtype=object),
+            "line": take_labels(lines.index, line, points.index),
             "distance": distance,
             "position": position,
             "side": pd.arrays.IntegerArray(side, missing),
@@ -785,7 +787,7 @@ def ray_distances(rays: gpd.GeoSeries, obstacles: gpd.GeoSeries) -> pd.DataFrame
     pandas.DataFrame
         With the index of rays: ``distance`` (along the ray, NaN when nothing is
         touched), ``obstacle`` (index label of the touched obstacle, NA without
-        one) and ``covered``.
+        one, Arrow-backed) and ``covered``.
 
     Raises
     ------
@@ -809,7 +811,7 @@ def ray_distances(rays: gpd.GeoSeries, obstacles: gpd.GeoSeries) -> pd.DataFrame
     valid = np.flatnonzero(~(shapely.is_missing(values) | shapely.is_empty(values)))
 
     distance = np.full(len(values), np.nan)
-    obstacle = np.full(len(values), None, dtype=object)
+    obstacle = np.full(len(values), -1)
     covered = np.zeros(len(values), dtype=bool)
 
     if len(shapes) and len(valid):
@@ -852,12 +854,12 @@ def ray_distances(rays: gpd.GeoSeries, obstacles: gpd.GeoSeries) -> pd.DataFrame
         first = order[np.unique(ray[order], return_index=True)[1]]
         row = valid[ray[first]]
         distance[row] = length[first]
-        obstacle[row] = obstacles.index.to_numpy()[kept[hit[first]]]
+        obstacle[row] = kept[hit[first]]
 
     return pd.DataFrame(
         {
             "distance": distance,
-            "obstacle": pd.Series(obstacle, index=rays.index, dtype=object),
+            "obstacle": take_labels(obstacles.index, obstacle, rays.index),
             "covered": covered,
         },
         index=rays.index,

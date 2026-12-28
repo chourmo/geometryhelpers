@@ -12,6 +12,9 @@ Changes of geometryhelpers, by version. Versions are published on the
   `pythagore_distance` give a Series with the index of their Series inputs,
   Arrow-backed if they are. The last three failed on pandas Series, `angle_diff`
   on Arrow-backed ones.
+- The label columns `target` of `nearest_points`, `line` of `locate_points` and
+  `obstacle` of `ray_distances` are Arrow-backed, with the type of the labels,
+  and missing ones are `pd.NA` instead of None.
 - `nearest_points` and `locate_points` take `max_distance=None`, their new
   default, for no maximum; `numpy.inf` still works.
 - `close_slits` closes the narrow gaps of polygons.

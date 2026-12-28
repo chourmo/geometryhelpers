@@ -4,6 +4,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from pyproj import Geod
 
+from ._labels import take_labels
 from .angle import _arrow, _like, degree_to_radian
 
 EARTH_RADIUS = 6378137.0  # in meters
@@ -108,9 +109,9 @@ def nearest_points(points, targets, max_distance: float | None = None) -> pd.Dat
     Returns
     -------
     pandas.DataFrame
-        ``target`` (index label of the nearest target, NA without one) and
-        ``distance``, with the index of points. On equal distances, one of the
-        nearest targets.
+        ``target`` (index label of the nearest target, NA without one,
+        Arrow-backed) and ``distance``, with the index of points. On equal
+        distances, one of the nearest targets.
 
     Raises
     ------
@@ -134,7 +135,7 @@ def nearest_points(points, targets, max_distance: float | None = None) -> pd.Dat
         valid[name] = (types == 0) & ~shapely.is_empty(geoms)
     if points.crs is not None and targets.crs is not None and points.crs != targets.crs:
         raise ValueError("points and targets must have the same CRS")
-    target = np.full(len(points), None, dtype=object)
+    target = np.full(len(points), -1)
     distance = np.full(len(points), np.nan)
     tv, pv = np.flatnonzero(valid["targets"]), np.flatnonzero(valid["points"])
     if len(tv) and len(pv):
@@ -144,12 +145,11 @@ def nearest_points(points, targets, max_distance: float | None = None) -> pd.Dat
             distance_upper_bound=np.inf if max_distance is None else max_distance,
         )
         found = np.isfinite(dist)
-        labels = targets.index.to_numpy()[tv]
-        target[pv[found]] = labels[pos[found]]
+        target[pv[found]] = tv[pos[found]]
         distance[pv[found]] = dist[found]
     return pd.DataFrame(
         {
-            "target": pd.Series(target, index=points.index, dtype=object),
+            "target": take_labels(targets.index, target, points.index),
             "distance": distance,
         },
         index=points.index,
