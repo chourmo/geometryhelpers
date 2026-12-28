@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.18 (2026-12-28)
 
 - `ray_distances` is faster: the pairs of a ray and a segment that only have their
   boxes in common are left out first, and the origins are tested against prepared
