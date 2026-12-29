@@ -1,5 +1,6 @@
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
 import shapely
 from shapely.geometry import (
@@ -171,3 +172,48 @@ def test_remove_overlaps_missing_and_covered():
 def test_clean_polygons_keeps_holes_by_default():
     ring = Polygon(box(0, 0, 10, 10).exterior, [box(2, 2, 8, 8).exterior])
     assert clean_polygons(series([ring])).area.tolist() == [64]
+
+
+def test_remove_polygons():
+    from geometryhelpers import remove_polygons
+
+    shapes = gpd.GeoSeries(
+        [box(0, 0, 10, 10), LineString([(0, 5), (20, 5)]), None, box(50, 0, 60, 10)],
+        index=list("abcd"),
+        crs=2154,
+        name="shape",
+    )
+    holes = gpd.GeoSeries([box(0, 0, 5, 10), None, box(4, 0, 10, 10)], crs=2154)
+    res = remove_polygons(shapes, holes)
+    assert res.index.tolist() == list("abcd") and res.name == "shape"
+    assert res["a"].is_empty and res["b"].length == 10 and res["c"] is None
+    assert res["d"].equals(shapes["d"])
+    # only the pairs given
+    pairs = pd.DataFrame({"row": [0], "polygon": [2]})
+    res = remove_polygons(shapes, holes, pairs)
+    assert res["a"].area == 40 and res["b"].length == 20
+    none = remove_polygons(shapes, holes, pairs[:0])
+    assert none["a"].equals(shapes["a"])
+    with pytest.raises(ValueError, match="CRS"):
+        remove_polygons(shapes, holes.set_crs(3857, allow_override=True))
+
+
+def test_remove_polygons_in_threads():
+    from geometryhelpers import remove_polygons
+
+    x, y = np.random.default_rng(2).uniform(0, 500, (2, 2000))
+    shapes = gpd.GeoSeries(shapely.box(x[:1000], y[:1000], x[:1000] + 30, y[:1000] + 9))
+    holes = gpd.GeoSeries(shapely.box(x[1000:], y[1000:], x[1000:] + 9, y[1000:] + 9))
+    res = remove_polygons(shapes, holes, threads=4)
+    assert (res.to_numpy() == remove_polygons(shapes, holes).to_numpy()).all()
+    whole = shapes.difference(holes.union_all())
+    assert res.symmetric_difference(whole).area.max() < 1e-9
+
+
+def test_remove_overlaps_in_threads():
+    x, y = np.random.default_rng(3).uniform(0, 500, (2, 1000))
+    shapes = gpd.GeoSeries(shapely.box(x, y, x + 30, y + 9))
+    priority, cores = np.arange(1000) % 7, shapes.buffer(-3)
+    res = remove_overlaps(shapes, priority, cores, threads=4)
+    alone = remove_overlaps(shapes, priority, cores)
+    assert (shapely.to_wkb(res.to_numpy()) == shapely.to_wkb(alone.to_numpy())).all()

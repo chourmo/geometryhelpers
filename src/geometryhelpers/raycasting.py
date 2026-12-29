@@ -1,6 +1,5 @@
 """Rays cast on obstacles, vectorized."""
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 
 import geopandas as gpd
@@ -10,6 +9,7 @@ import shapely
 
 from ._labels import take_labels
 from .linear import _linestring_array
+from .threads import thread_count
 
 _POLYGONS = [shapely.GeometryType.POLYGON, shapely.GeometryType.MULTIPOLYGON]
 _LINEAR = [
@@ -60,10 +60,8 @@ class RayCaster:
     def __init__(self, obstacles: gpd.GeoSeries, threads: int = 1):
         if not isinstance(obstacles, gpd.GeoSeries):
             raise TypeError("obstacles must be a GeoSeries")
-        if threads < 0:
-            raise ValueError("threads must not be negative")
         self.obstacles = obstacles
-        self.threads = threads or os.cpu_count() or 1
+        self.threads = thread_count(threads)
 
         shapes = np.asarray(obstacles.array)
         empty = shapely.is_missing(shapes) | shapely.is_empty(shapes)

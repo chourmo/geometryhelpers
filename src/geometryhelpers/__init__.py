@@ -24,15 +24,23 @@ from .linear import (
     extend_lines,
     join_lines,
     line_substrings,
+    line_vectors,
     linear_positions,
     locate_points,
     median_line,
-    perpendicular_rays,
+    replace_ends,
     split_lines,
 )
 from .match import match_linestrings
-from .polygons import clean_polygons, close_slits, remove_overlaps, union_by_group
+from .polygons import (
+    clean_polygons,
+    close_slits,
+    remove_overlaps,
+    remove_polygons,
+    union_by_group,
+)
 from .raycasting import RayCaster, ray_distances
+from .rays import outward_rays, perpendicular_rays
 from .statistics import (
     azimuth_average,
     curvature,
@@ -40,6 +48,7 @@ from .statistics import (
     sinuosity,
     slope_average,
 )
+from .threads import in_threads
 from .validation import is_linestring, is_point, is_polygon
 
 # All imports verified against __all__ list
@@ -62,6 +71,7 @@ __all__ = [
     "first_point",
     "geographic_distance",
     "group_boundingbox",
+    "in_threads",
     "is_linestring",
     "is_point",
     "is_polygon",
@@ -69,17 +79,21 @@ __all__ = [
     "last_point",
     "line_between_pts",
     "line_substrings",
+    "line_vectors",
     "linear_positions",
     "locate_points",
     "match_linestrings",
     "median_line",
     "merge",
     "nearest_points",
+    "outward_rays",
     "pairs",
     "pairs_by_distance",
     "perpendicular_rays",
     "ray_distances",
     "remove_overlaps",
+    "remove_polygons",
+    "replace_ends",
     "points_at_interval",
     "pythagore_distance",
     "radian_to_degree",

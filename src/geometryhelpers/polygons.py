@@ -3,6 +3,8 @@ import numpy as np
 import pandas as pd
 import shapely
 
+from .threads import in_threads
+
 
 def _multipolygons(parts: np.ndarray, index: np.ndarray, size: int) -> np.ndarray:
     """One MultiPolygon per index from polygons sorted by index, None without any"""
@@ -17,7 +19,10 @@ def _like(values: np.ndarray, series: gpd.GeoSeries) -> gpd.GeoSeries:
 
 
 def clean_polygons(
-    polygons: gpd.GeoSeries, min_area: float = 0.0, min_hole: float | None = 0.0
+    polygons: gpd.GeoSeries,
+    min_area: float = 0.0,
+    min_hole: float | None = 0.0,
+    threads: int = 1,
 ) -> gpd.GeoSeries:
     """Valid MultiPolygons without their small parts and holes, vectorized.
 
@@ -33,6 +38,9 @@ def clean_polygons(
     min_hole : float or None, default 0
         Holes with a smaller area are filled, None fills all of them. Parts that
         overlap once their holes are filled are merged.
+    threads : int, default 1
+        Number of threads, 0 for one by processor. Keep 1 when the caller already
+        runs in threads.
 
     Returns
     -------
@@ -40,6 +48,8 @@ def clean_polygons(
         MultiPolygons, None for a geometry without any part, with the index,
         name and CRS of polygons.
     """
+    if threads != 1:
+        return in_threads(clean_polygons, polygons, min_area, min_hole, threads=threads)
     values = shapely.make_valid(np.asarray(polygons.values))
     parts, index = shapely.get_parts(values, return_index=True)
     # collections hold multipolygons
@@ -74,7 +84,9 @@ def clean_polygons(
     return _like(res, polygons)
 
 
-def close_slits(polygons: gpd.GeoSeries, width: float) -> gpd.GeoSeries:
+def close_slits(
+    polygons: gpd.GeoSeries, width: float, threads: int = 1
+) -> gpd.GeoSeries:
     """Close the narrow gaps of polygons, such as those left by a union.
 
     Polygons are grown by half of the width then shrunk back, with mitred
@@ -87,6 +99,9 @@ def close_slits(polygons: gpd.GeoSeries, width: float) -> gpd.GeoSeries:
         Polygon or MultiPolygon geometries.
     width : float
         Largest width of the gaps to close, in the units of the CRS.
+    threads : int, default 1
+        Number of threads, 0 for one by processor. Keep 1 when the caller already
+        runs in threads.
 
     Returns
     -------
@@ -95,13 +110,15 @@ def close_slits(polygons: gpd.GeoSeries, width: float) -> gpd.GeoSeries:
     """
     if width < 0:
         raise ValueError("width must be positive")
+    if threads != 1:
+        return in_threads(close_slits, polygons, width, threads=threads)
     values = np.asarray(polygons.values)
     for distance in (width / 2, -width / 2):
         values = shapely.buffer(values, distance, join_style="mitre", mitre_limit=2)
     return _like(values, polygons)
 
 
-def union_by_group(polygons: gpd.GeoSeries, group) -> gpd.GeoSeries:
+def union_by_group(polygons: gpd.GeoSeries, group, threads: int = 1) -> gpd.GeoSeries:
     """Union of the polygons of each group, vectorized.
 
     Same result as `GeoDataFrame.dissolve` without a union call per group.
@@ -113,6 +130,9 @@ def union_by_group(polygons: gpd.GeoSeries, group) -> gpd.GeoSeries:
         Polygon or MultiPolygon geometries, missing ones are ignored.
     group : array-like
         Group of each geometry, without missing values.
+    threads : int, default 1
+        Number of threads, 0 for one by processor. Keep 1 when the caller already
+        runs in threads.
 
     Returns
     -------
@@ -135,12 +155,15 @@ def union_by_group(polygons: gpd.GeoSeries, group) -> gpd.GeoSeries:
         keys, local = np.unique(codes[rows], return_inverse=True)
         collections = shapely.geometrycollections(values[rows], indices=local)
         # a null buffer of a collection is the union of its polygons
-        res[keys] = shapely.buffer(collections, 0)
+        res[keys] = in_threads(shapely.buffer, collections, 0, threads=threads)
     return gpd.GeoSeries(res, index=pd.Index(labels), crs=polygons.crs)
 
 
 def remove_overlaps(
-    polygons: gpd.GeoSeries, priority, cores: gpd.GeoSeries | None = None
+    polygons: gpd.GeoSeries,
+    priority,
+    cores: gpd.GeoSeries | None = None,
+    threads: int = 1,
 ) -> gpd.GeoSeries:
     """Cut polygons so that none overlaps another, the highest priority winning.
 
@@ -159,6 +182,9 @@ def remove_overlaps(
     cores : geopandas.GeoSeries, optional
         Core of each polygon, by position, clipped to the polygon. None, or a
         missing geometry, for no core.
+    threads : int, default 1
+        Number of threads, 0 for one by processor. Keep 1 when the caller already
+        runs in threads.
 
     Returns
     -------
@@ -176,7 +202,9 @@ def remove_overlaps(
     if cores is not None:
         if len(cores) != len(values):
             raise ValueError("cores must have the length of polygons")
-        clipped = shapely.intersection(values, np.asarray(cores.values))
+        clipped = in_threads(
+            shapely.intersection, values, np.asarray(cores.values), threads=threads
+        )
         known = ~shapely.is_missing(clipped)
         kept[known] = clipped[known]
 
@@ -191,11 +219,60 @@ def remove_overlaps(
     theirs = np.where(wins, values[j], kept[j])
     mine = kept[i].copy()
     mine[wins] = shapely.difference(kept[i[wins]], kept[j[wins]])
-    lost = shapely.difference(theirs, mine)
+    lost = in_threads(shapely.difference, theirs, mine, threads=threads)
     taken = ~shapely.is_empty(lost)
 
     res = values.copy()
-    others = union_by_group(gpd.GeoSeries(lost[taken]), i[taken])
+    others = union_by_group(gpd.GeoSeries(lost[taken]), i[taken], threads)
     rows = others.index.to_numpy()
-    res[rows] = shapely.difference(values[rows], np.asarray(others.values))
+    res[rows] = in_threads(
+        shapely.difference, values[rows], np.asarray(others.values), threads=threads
+    )
     return _like(res, polygons)
+
+
+def remove_polygons(
+    geometries: gpd.GeoSeries,
+    polygons: gpd.GeoSeries,
+    pairs: pd.DataFrame | None = None,
+    threads: int = 1,
+) -> gpd.GeoSeries:
+    """Geometries without what polygons cover, vectorized.
+
+    Same result as a difference with the union of all the polygons, much faster:
+    each geometry is only compared with the ones it touches.
+
+    Parameters
+    ----------
+    geometries : geopandas.GeoSeries
+        Valid geometries of any type but collections, missing ones are kept missing.
+    polygons : geopandas.GeoSeries
+        Valid Polygon or MultiPolygon geometries, missing ones are ignored.
+    pairs : pandas.DataFrame, optional
+        What to remove: columns ``row`` and ``polygon``, positions in
+        geometries and polygons. By default all the polygons that touch a geometry.
+    threads : int, default 1
+        Number of threads, 0 for one by processor. Keep 1 when the caller already
+        runs in threads.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        Geometries with the index, name and CRS of geometries, unchanged if they
+        touch no polygon, empty if they are covered.
+    """
+    if geometries.crs and polygons.crs and geometries.crs != polygons.crs:
+        raise ValueError("geometries and polygons must have the same CRS")
+    values, others = np.asarray(geometries.values), np.asarray(polygons.values)
+    if pairs is None:
+        i, j = shapely.STRtree(others).query(values, predicate="intersects")
+    else:
+        i, j = (pairs[name].to_numpy("int64") for name in ("row", "polygon"))
+    taken = union_by_group(gpd.GeoSeries(others[j]), i, threads).dropna()
+    rows = taken.index.to_numpy("int64")
+    res = values.copy()
+    if len(rows):
+        res[rows] = in_threads(
+            shapely.difference, values[rows], np.asarray(taken.values), threads=threads
+        )
+    return _like(res, geometries)
