@@ -3,6 +3,15 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `RayCaster`: obstacles prepared once, on which rays are cast many times. `first`
+  gives the first obstacle of each ray, as `ray_distances`, and `crossings` all the
+  points where the rays touch the obstacles. Rays are lines, or the columns `x`,
+  `y`, `dx` and `dy`, without a geometry for each ray. The casts can be shared
+  between threads.
+- `ray_distances` is now a cast of a `RayCaster`, with the same results.
+
 ## 0.4.19 (2026-12-28)
 
 - fix: `match_linestrings` dropped the one way lines whose bearing and that of

@@ -28,11 +28,11 @@ from .linear import (
     locate_points,
     median_line,
     perpendicular_rays,
-    ray_distances,
     split_lines,
 )
 from .match import match_linestrings
 from .polygons import clean_polygons, close_slits, remove_overlaps, union_by_group
+from .raycasting import RayCaster, ray_distances
 from .statistics import (
     azimuth_average,
     curvature,
@@ -47,6 +47,7 @@ from .validation import is_linestring, is_point, is_polygon
 __all__ = [
     "Linestrings",
     "Points",
+    "RayCaster",
     "angle_diff",
     "azimuth_average",
     "bearing",

@@ -48,6 +48,8 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
   position along it and the side;
   `perpendicular_rays` builds the segments on both sides of lines every step,
   and `ray_distances` the distance to the first obstacle they touch.
+  `RayCaster` prepares the obstacles once to cast rays many times: the first
+  obstacle of each ray, or all the crossings.
 - `clean_polygons`, `close_slits` and `union_by_group` tidy and merge
   polygons; `remove_overlaps` cuts them so that none overlaps another, by
   priority, each one keeping an optional core.
