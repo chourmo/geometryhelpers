@@ -401,6 +401,51 @@ def extend_lines(lines: gpd.GeoSeries, start=None, end=None) -> gpd.GeoSeries:
     return gpd.GeoSeries(out, index=lines.index, crs=lines.crs)
 
 
+def replace_ends(lines: gpd.GeoSeries, start=None, end=None) -> gpd.GeoSeries:
+    """Lines with their first and / or last point replaced, vectorized.
+
+    Parameters
+    ----------
+    lines : geopandas.GeoSeries
+        LineString geometries.
+    start, end : geopandas.GeoSeries or array-like of points, optional
+        New first (last) point of each line, by position; missing points replace
+        nothing; None for no point at all. A point without Z gets the Z of the
+        point it replaces.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        The lines, with the index and CRS of lines.
+    """
+    values = _linestring_array(lines, "lines")
+    res = values.copy()
+    filled = shapely.get_num_coordinates(values) > 0
+    ends = []
+    for points in (start, end):
+        points = np.asarray([None] * len(values) if points is None else points, object)
+        if points.shape != (len(values),):
+            raise ValueError("start and end must have the length of lines")
+        ends.append((points, filled & ~shapely.is_missing(points)))
+    rows = np.flatnonzero(ends[0][1] | ends[1][1])
+    if not len(rows):
+        return gpd.GeoSeries(res, index=lines.index, crs=lines.crs)
+    coords, line = shapely.get_coordinates(
+        values[rows], include_z=True, return_index=True
+    )
+    first = np.flatnonzero(np.diff(line, prepend=-1))
+    last = np.r_[first[1:], len(line)] - 1
+    for (points, given), at in zip(ends, (first, last), strict=True):
+        at = at[given[rows]]
+        new = shapely.get_coordinates(points[given], include_z=True)
+        new[:, 2] = np.where(np.isnan(new[:, 2]), coords[at, 2], new[:, 2])
+        coords[at] = new
+    if np.isnan(coords[:, 2]).all():
+        coords = coords[:, :2]
+    res[rows] = shapely.linestrings(coords, indices=line)
+    return gpd.GeoSeries(res, index=lines.index, crs=lines.crs)
+
+
 def split_lines(lines: gpd.GeoSeries, line, positions, normalized: bool = False):
     """Parts of lines cut at positions along them, vectorized.
 
@@ -617,104 +662,42 @@ def locate_points(
     )
 
 
-def _tangents(parts, length, along):
-    """Point at each position of each line, and unit tangent around it (zero for
-    a line of zero length)"""
-    step = np.minimum(length / 2, 1e-3)
-    before, after, foot = (
-        shapely.get_coordinates(shapely.line_interpolate_point(parts, at))
-        for at in (
-            np.maximum(along - step, 0),
-            np.minimum(along + step, length),
-            along,
-        )
-    )
-    tangent = after - before
-    norm = np.hypot(tangent[:, 0], tangent[:, 1])[:, None]
-    unit = np.divide(tangent, norm, out=np.zeros_like(tangent), where=norm > 0)
-    return foot, unit
+def line_vectors(lines: gpd.GeoSeries, start=0.0, end=None) -> pd.DataFrame:
+    """Vector between two positions along each line, vectorized.
 
-
-def perpendicular_rays(
-    lines: gpd.GeoSeries, step: float, length, start_offset=0.0, end_offset=0.0
-) -> gpd.GeoDataFrame:
-    """Segments perpendicular to lines, on both sides, every step along them,
-    vectorized.
+    With bearing, it gives the direction of a line at one of its ends or around a
+    point, over the length wanted.
 
     Parameters
     ----------
     lines : geopandas.GeoSeries
-        LineString or MultiLineString geometries in a projected CRS; missing or
-        empty lines have no ray.
-    step : float
-        Distance between two rays along a line, greater than 0.
-    length : float or array
-        Length of the rays, one value or one per line, greater than 0.
-    start_offset, end_offset : float or array, default 0
-        Distance without rays at the start and at the end of each line.
+        LineString geometries in a projected CRS.
+    start, end : float, pandas.Series or array-like, default 0 and the whole length
+        Distances along the lines, one value or one per line, by position. They are
+        limited to the line: from 0 to its length. A start after the end gives the
+        vector against the direction of the line.
 
     Returns
     -------
-    geopandas.GeoDataFrame
-        Two rows per position: ``row`` (position of the line in lines),
-        ``position`` (along the line, start_offset, start_offset + step...),
-        ``side`` (1 left, -1 right, following the direction of the line) and
-        ``geometry``, from the line outwards.
+    pandas.DataFrame
+        ``dx`` and ``dy``, with the index of lines, NaN for a missing or empty line.
+
+    Examples
+    --------
+    >>> way = line_vectors(streets.geometry, end=10)
+    >>> bearing(way["dx"], way["dy"])
     """
-    if not isinstance(lines, gpd.GeoSeries):
-        raise TypeError("lines must be a GeoSeries")
-    values = np.asarray(lines.array)
-    types = shapely.get_type_id(values)
-    if not np.isin(types, [_MISSING, _LINESTRING, _MULTILINESTRING]).all():
-        raise ValueError("lines must contain LineString or MultiLineString geometries")
-    size, start, end = (
-        np.broadcast_to(np.asarray(v, dtype="float64"), len(values))
-        for v in (length, start_offset, end_offset)
-    )
-    if not (np.isfinite(step) and step > 0):
-        raise ValueError("step must be a finite number greater than 0")
-    if not ((size > 0).all() and (start >= 0).all() and (end >= 0).all()):
-        raise ValueError("length must be greater than 0 and offsets not negative")
-
-    parts, owner = shapely.get_parts(values, return_index=True)
-    kept = ~shapely.is_empty(parts)
-    parts, owner = parts[kept], owner[kept]
-    part_length = shapely.length(parts)
-    total = np.concatenate([[0.0], np.cumsum(part_length)])
-    begin = np.full(len(values), np.inf)
-    np.minimum.at(begin, owner, total[:-1])
-    line_length = np.bincount(owner, part_length, minlength=len(values))
-
-    span = line_length - start - end
-    used = np.isfinite(begin) & (line_length > 0) & (span >= 0)
-    count = np.where(used, np.floor(np.where(used, span, 0) / step + 1e-9) + 1, 0)
-    count = count.astype("int64")
-    row = np.repeat(np.arange(len(values)), count)
-    rank = np.arange(len(row)) - np.repeat(np.cumsum(count) - count, count)
-    position = start[row] + rank * step
-
-    # part of each position, from the cumulated length of all parts
-    at = begin[row] + position
-    part = np.clip(np.searchsorted(total, at, side="right") - 1, 0, None)
-    last = np.zeros(len(values), dtype="int64")
-    np.maximum.at(last, owner, np.arange(len(parts)))
-    part = np.minimum(part, last[row])
-    along = np.clip(at - total[part], 0, part_length[part])
-
-    if len(row):
-        foot, unit = _tangents(parts[part], part_length[part], along)
-    else:
-        foot = unit = np.empty((0, 2))
-    normal = np.column_stack([-unit[:, 1], unit[:, 0]]) * size[row][:, None]
-    side = np.tile(np.array([1, -1], dtype="int8"), len(row))
-    foot = np.repeat(foot, 2, axis=0)
-    tip = foot + np.repeat(normal, 2, axis=0) * side[:, None]
-    return gpd.GeoDataFrame(
-        {
-            "row": np.repeat(row, 2),
-            "position": np.repeat(position, 2),
-            "side": side,
-        },
-        geometry=shapely.linestrings(np.stack([foot, tip], axis=1)),
-        crs=lines.crs,
-    )
+    values = _linestring_array(lines, "lines")
+    length = shapely.length(values)
+    known = np.flatnonzero(shapely.get_num_coordinates(values) > 0)
+    ends = []
+    for at in (start, length if end is None else end):
+        at = np.asarray(at, dtype="float64")
+        if at.shape not in ((), (len(values),)):
+            raise ValueError("start and end must be a number or have a value per line")
+        at = np.clip(np.broadcast_to(at, len(values)), 0, length)[known]
+        points = shapely.line_interpolate_point(values[known], at)
+        ends.append(shapely.get_coordinates(points))
+    vector = np.full((len(values), 2), np.nan)
+    vector[known] = ends[1] - ends[0]
+    return pd.DataFrame(vector, columns=["dx", "dy"], index=lines.index)

@@ -49,10 +49,17 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
   `perpendicular_rays` builds the segments on both sides of lines every step,
   and `ray_distances` the distance to the first obstacle they touch.
   `RayCaster` prepares the obstacles once to cast rays many times: the first
-  obstacle of each ray, or all the crossings.
+  obstacle of each ray, or all the crossings. It takes lines, or the columns `x`,
+  `y`, `dx` and `dy` given by `perpendicular_rays` (`geometry=False`) and by
+  `outward_rays`, the rays leaving the outline of polygons.
+- `line_vectors` gives the vector between two positions along lines, and
+  `replace_ends` moves the ends of lines.
 - `clean_polygons`, `close_slits` and `union_by_group` tidy and merge
   polygons; `remove_overlaps` cuts them so that none overlaps another, by
-  priority, each one keeping an optional core.
+  priority, each one keeping an optional core, and `remove_polygons` cuts
+  geometries by the polygons they touch.
+- `in_threads` applies a vectorized function to parts of the rows in several
+  threads.
 - `curvature` gives the curvature index of lines (2D length / distance between
   the ends - 1, 0 for a straight line), and `segment_slopes` the 2D length,
   height difference and slope of each segment of lines, without joining the

@@ -557,3 +557,53 @@ def test_ray_distances_as_geos_on_random_shapes(projected_crs):
         expected = np.fmin(expected, distance)
     expected[np.isinf(expected)] = np.nan
     np.testing.assert_allclose(res["distance"], expected, atol=1e-6, equal_nan=True)
+
+
+def test_line_vectors():
+    from geometryhelpers import bearing, line_vectors
+
+    lines = gpd.GeoSeries(
+        [LineString([(0, 0), (10, 0), (10, 10)]), None, LineString([(0, 0), (0, 4)])],
+        index=["a", "b", "c"],
+        crs=2154,
+    )
+    whole = line_vectors(lines)
+    assert whole.index.tolist() == ["a", "b", "c"]
+    assert whole.loc["a"].tolist() == [10, 10] and whole.loc["b"].isna().all()
+    # positions out of a line are its ends
+    assert line_vectors(lines, 5, 15).loc["a"].tolist() == [5, 5]
+    assert line_vectors(lines, -5, 99).loc["c"].tolist() == [0, 4]
+    # from the end of each line
+    back = line_vectors(lines, lines.length, lines.length - 2)
+    assert back.loc["a"].tolist() == [0, -2] and back.loc["c"].tolist() == [0, -2]
+    assert bearing(back["dx"], back["dy"])["a"] == 180
+    with pytest.raises(ValueError, match="per line"):
+        line_vectors(lines, [1, 2])
+
+
+def test_replace_ends():
+    from geometryhelpers import replace_ends
+
+    lines = gpd.GeoSeries(
+        [
+            LineString([(0, 0, 1), (5, 0, 2), (9, 0, 3)]),
+            LineString([(0, 0), (9, 0)]),
+            None,
+            LineString([(1, 1), (2, 2)]),
+        ],
+        index=[3, 2, 1, 0],
+        crs=2154,
+    )
+    start = [Point(0, 1), None, Point(0, 0), None]
+    end = gpd.GeoSeries([Point(9, 1, 7), Point(8, 8), None, None])
+    res = replace_ends(lines, start, end)
+    assert res.index.tolist() == [3, 2, 1, 0] and res.crs == lines.crs
+    # without Z, the point keeps the Z of the one it replaces
+    assert list(res[3].coords) == [(0, 1, 1), (5, 0, 2), (9, 1, 7)]
+    assert list(res[2].coords)[1][:2] == (8, 8)
+    assert res[1] is None and res[0].equals(lines[0])
+    assert replace_ends(lines).equals(lines)
+    flat = replace_ends(lines[1:2], end=[Point(8, 8)])
+    assert not flat.has_z.any()
+    with pytest.raises(ValueError, match="length of lines"):
+        replace_ends(lines, start[1:])

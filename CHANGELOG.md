@@ -3,6 +3,21 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `outward_rays`: rays leaving the outline of polygons, with fans at the corners.
+- `perpendicular_rays`: `geometry=False` gives the columns used by `RayCaster`,
+  `fit` ends the rays of each line at its end, and `tangent` sets the length of
+  the line that gives their direction.
+- `line_vectors`: vector between two positions along each line, for the direction
+  of a line with `bearing`.
+- `replace_ends`: lines with their first or last point replaced.
+- `remove_polygons`: geometries without the polygons they touch, or those of given
+  pairs.
+- `in_threads`: a vectorized function applied to parts of the rows in several
+  threads. `clean_polygons`, `close_slits`, `union_by_group` and `remove_overlaps`
+  have a `threads` argument, 1 by default.
+
 ## 0.4.20 (2026-12-29)
 
 - `RayCaster`: obstacles prepared once, on which rays are cast many times. `first`
