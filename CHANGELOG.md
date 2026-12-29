@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.21 (2026-12-29)
 
 - `outward_rays`: rays leaving the outline of polygons, with fans at the corners.
 - `perpendicular_rays`: `geometry=False` gives the columns used by `RayCaster`,
