@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.20 (2026-12-29)
 
 - `RayCaster`: obstacles prepared once, on which rays are cast many times. `first`
   gives the first obstacle of each ray, as `ray_distances`, and `crossings` all the
