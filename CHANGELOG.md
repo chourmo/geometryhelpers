@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.22 (2026-12-31)
 
 - `split_polygons`: the wide polygons cut along a grid, the index label of a polygon
   being repeated on its pieces. Spatial indexes, validity checks and the reading of a
