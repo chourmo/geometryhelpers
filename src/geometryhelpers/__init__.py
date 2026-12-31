@@ -37,6 +37,7 @@ from .polygons import (
     close_slits,
     remove_overlaps,
     remove_polygons,
+    split_polygons,
     union_by_group,
 )
 from .raycasting import RayCaster, ray_distances
@@ -101,6 +102,7 @@ __all__ = [
     "sinuosity",
     "slope_average",
     "split_lines",
+    "split_polygons",
     "union_by_group",
     "vectors_on_lines",
 ]

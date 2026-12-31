@@ -5,6 +5,9 @@ import shapely
 
 from .threads import in_threads
 
+# squares of the grid on the side of a larger one, see split_polygons
+_SQUARES = 16
+
 
 def _multipolygons(parts: np.ndarray, index: np.ndarray, size: int) -> np.ndarray:
     """One MultiPolygon per index from polygons sorted by index, None without any"""
@@ -157,6 +160,113 @@ def union_by_group(polygons: gpd.GeoSeries, group, threads: int = 1) -> gpd.GeoS
         # a null buffer of a collection is the union of its polygons
         res[keys] = in_threads(shapely.buffer, collections, 0, threads=threads)
     return gpd.GeoSeries(res, index=pd.Index(labels), crs=polygons.crs)
+
+
+def split_polygons(
+    polygons: gpd.GeoSeries, size: float, min_points: int = 0, threads: int = 1
+) -> gpd.GeoSeries:
+    """Cut the wide polygons along a grid, vectorized.
+
+    A polygon of a land cover may spread over a whole city, with a million points and
+    thousands of holes. All of it is read and tested each time a small area is needed,
+    and checking its validity takes seconds. Its pieces are as many rows with a small
+    bounding box, for the spatial indexes and the ``bbox`` of GeoParquet files.
+
+    The grid starts at the origin of the CRS: polygons that touch are cut at the same
+    places. The pieces of a polygon cover it without overlap, but they are not the
+    polygon any more: group them by their index to count polygons or to measure their
+    area, their perimeter or their compactness. ``union_by_group`` puts them together.
+
+    Parameters
+    ----------
+    polygons : geopandas.GeoSeries
+        Valid Polygon or MultiPolygon geometries, in a projected CRS.
+    size : float
+        Side of the squares of the grid, in the units of the CRS. The polygons whose
+        bounding box is not wider nor higher are not changed.
+    min_points : int, default 0
+        Polygons with fewer points are not changed: cutting them saves nothing.
+    threads : int, default 1
+        Number of threads, 0 for one by processor. Keep 1 when the caller already
+        runs in threads.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        Pieces in the order of polygons, with the index label of their polygon,
+        repeated, and the name and CRS of polygons. A piece is a Polygon: a square
+        where a polygon has several parts gives several of them. Missing, empty and
+        unchanged geometries are kept.
+
+    Examples
+    --------
+    >>> pieces = split_polygons(cover.geometry, 1000, min_points=1000)
+    >>> cover = cover.drop(columns="geometry").join(pieces)
+    """
+    if not size > 0:
+        raise ValueError(f"size must be positive, not {size}")
+    values = np.asarray(polygons.values)
+    polygon = [shapely.GeometryType.POLYGON, shapely.GeometryType.MULTIPOLYGON]
+    known = ~shapely.is_missing(values)
+    if not np.isin(shapely.get_type_id(values[known]), polygon).all():
+        raise ValueError("polygons must only contain Polygon and MultiPolygon")
+
+    def wide(shapes, side):
+        x0, y0, x1, y1 = shapely.bounds(shapes).T
+        return np.fmax(x1 - x0, y1 - y0) > side
+
+    cut = wide(values, size) & (shapely.get_num_coordinates(values) >= min_points)
+    rows = np.flatnonzero(cut)
+    shapes = values[rows]
+    done, owners = [values[~cut]], [np.flatnonzero(~cut)]
+    # large squares first, if a polygon is on many small ones: each square is cut from
+    # a piece, not from the whole polygon
+    bounds = shapely.bounds(shapes)
+    widest = (bounds[:, 2:] - bounds[:, :2]).max(initial=size)
+    levels = int(np.ceil(np.log(widest / size) / np.log(_SQUARES)))
+    for level in range(max(levels - 1, 0), -1, -1):
+        side = size * _SQUARES**level
+        shapes, index = _cut(shapes, side, threads)
+        rows = rows[index]
+        # small enough, though it may be on several squares
+        ready = ~wide(shapes, size)
+        done.append(shapes[ready])
+        owners.append(rows[ready])
+        shapes, rows = shapes[~ready], rows[~ready]
+    done.append(shapes)
+    owners.append(rows)
+    shapes, rows = np.concatenate(done), np.concatenate(owners)
+    order = np.argsort(rows, kind="stable")
+    return gpd.GeoSeries(
+        shapes[order],
+        index=polygons.index[rows[order]],
+        crs=polygons.crs,
+        name=polygons.name,
+    )
+
+
+def _cut(shapes: np.ndarray, side: float, threads: int):
+    """Polygons of shapes in each square of a grid, and their position in shapes"""
+    if not len(shapes):
+        return shapes, np.array([], dtype=int)
+    bounds = shapely.bounds(shapes)
+    low = np.floor(bounds[:, :2] / side).astype(int)
+    count = np.maximum(np.ceil(bounds[:, 2:] / side).astype(int) - low, 1)
+    size = count.prod(axis=1)
+    index = np.repeat(np.arange(len(shapes)), size)
+    rank = np.arange(len(index)) - np.repeat(np.cumsum(size) - size, size)
+    x = (low[index, 0] + rank % count[index, 0]) * side
+    y = (low[index, 1] + rank // count[index, 0]) * side
+    squares = shapely.box(x, y, x + side, y + side)
+    parts, square = shapely.get_parts(
+        in_threads(shapely.intersection, shapes[index], squares, threads=threads),
+        return_index=True,
+    )
+    # lines and points where a polygon only touches the square, alone or in a collection
+    parts, part = shapely.get_parts(parts, return_index=True)
+    kept = shapely.get_type_id(parts) == shapely.GeometryType.POLYGON
+    kept &= ~shapely.is_empty(parts)
+    return parts[kept], index[square[part[kept]]]
 
 
 def remove_overlaps(

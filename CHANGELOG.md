@@ -3,6 +3,12 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `split_polygons`: the wide polygons cut along a grid, the index label of a polygon
+  being repeated on its pieces. Spatial indexes, validity checks and the reading of a
+  small area of a GeoParquet file are much faster with them.
+
 ## 0.4.21 (2026-12-29)
 
 - `outward_rays`: rays leaving the outline of polygons, with fans at the corners.

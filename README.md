@@ -58,6 +58,8 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
   polygons; `remove_overlaps` cuts them so that none overlaps another, by
   priority, each one keeping an optional core, and `remove_polygons` cuts
   geometries by the polygons they touch.
+- `split_polygons` cuts the wide polygons along a grid: a land cover has some with a
+  million points, that slow down every index and every reading of a small area.
 - `in_threads` applies a vectorized function to parts of the rows in several
   threads.
 - `curvature` gives the curvature index of lines (2D length / distance between

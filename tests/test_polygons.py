@@ -7,6 +7,7 @@ from shapely.geometry import (
     GeometryCollection,
     LineString,
     MultiPolygon,
+    Point,
     Polygon,
     box,
 )
@@ -15,6 +16,7 @@ from geometryhelpers import (
     clean_polygons,
     close_slits,
     remove_overlaps,
+    split_polygons,
     union_by_group,
 )
 
@@ -217,3 +219,62 @@ def test_remove_overlaps_in_threads():
     res = remove_overlaps(shapes, priority, cores, threads=4)
     alone = remove_overlaps(shapes, priority, cores)
     assert (shapely.to_wkb(res.to_numpy()) == shapely.to_wkb(alone.to_numpy())).all()
+
+
+def test_split_polygons_covers_them_without_overlap():
+    holes = [box(x, y, x + 2, y + 3).exterior for x in range(5, 95, 9) for y in (3, 13)]
+    wide = Polygon(box(-3, 0, 97, 20).exterior, holes)
+    parts = MultiPolygon([box(0, 100, 5, 105), box(200, 100, 205, 105)])
+    data = series([wide, box(8, 8, 12, 12), parts], index=[4, 4, 9], name="shape")
+
+    res = split_polygons(data, 10)
+
+    assert res.name == "shape" and res.crs == data.crs
+    assert res.index.is_monotonic_increasing and set(res.index) == {4, 9}
+    assert res.is_valid.all() and (res.geom_type == "Polygon").all()
+    size = res.bounds
+    assert (size["maxx"] - size["minx"]).max() <= 10
+    assert (size["maxy"] - size["miny"]).max() <= 10
+    # the narrow polygon is not cut, though it is on four squares
+    assert (res.geom_equals(data.iloc[1])).sum() == 1
+    assert res.area.sum() == pytest.approx(data.area.sum())
+    back = union_by_group(res, res.index)
+    assert back[4].symmetric_difference(wide).area == pytest.approx(0, abs=1e-9)
+    assert back[9].symmetric_difference(parts).area == pytest.approx(0, abs=1e-9)
+    assert res.equals(split_polygons(data, 10, threads=3))
+    # on the lines of the grid
+    assert res.loc[[9]].bounds["minx"].tolist() == [0, 200]
+
+
+def test_split_polygons_that_touch_at_the_same_places():
+    left = Polygon([(0, 0), (50, 7), (55, 103), (0, 100)])
+    right = Polygon([(50, 7), (120, 0), (120, 100), (55, 103)])
+
+    res = split_polygons(series([left, right]), 25).to_numpy()
+
+    i, j = shapely.STRtree(res).query(res, predicate="intersects")
+    i, j = i[i < j], j[i < j]
+    assert shapely.area(shapely.intersection(res[i], res[j])).max() < 1e-9
+    assert shapely.area(res).sum() == pytest.approx(left.area + right.area)
+
+
+def test_split_polygons_unchanged():
+    ring = Point(0, 0).buffer(50)
+    data = series([None, Polygon(), box(0, 0, 10, 10), box(0, 0, 100, 1), ring])
+
+    res = split_polygons(data, 10, min_points=6)
+
+    assert res.index.tolist()[:4] == [0, 1, 2, 3] and set(res.index[4:]) == {4}
+    assert res.iloc[0] is None and res.iloc[1].is_empty
+    assert res.iloc[3].equals(data.iloc[3])
+    # a height counts as a width, and a size may be a fraction
+    assert len(split_polygons(series([box(0, 0, 0.1, 1)]), 0.25)) == 4
+    assert len(split_polygons(data.iloc[:0], 10)) == 0
+    assert split_polygons(data.iloc[:1], 10).isna().all()
+
+
+def test_split_polygons_arguments():
+    with pytest.raises(ValueError, match="size"):
+        split_polygons(series([box(0, 0, 1, 1)]), 0)
+    with pytest.raises(ValueError, match="Polygon"):
+        split_polygons(series([LineString([(0, 0), (9, 9)])]), 1)
