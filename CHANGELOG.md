@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.23 (2027-01-01)
 
 - `remove_spikes`: polygons without their parts narrower than a width, such as
   spikes, keeping the areas given.
