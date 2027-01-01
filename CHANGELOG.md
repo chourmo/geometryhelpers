@@ -3,6 +3,14 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `side_distances`: distance from lines to what is on their left and on their right, by
+  parts along them, without casting rays.
+- `side_buffers`: polygon around lines with its own width on each side.
+- `touching_parts`: polygons without their parts away from the geometry of the same row.
+- `nearest_parts`: polygons shared between lines, each one getting what is nearer to it.
+
 ## 0.4.23 (2027-01-01)
 
 - `remove_spikes`: polygons without their parts narrower than a width, such as
