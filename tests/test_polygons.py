@@ -16,6 +16,7 @@ from geometryhelpers import (
     clean_polygons,
     close_slits,
     remove_overlaps,
+    remove_spikes,
     split_polygons,
     union_by_group,
 )
@@ -278,3 +279,49 @@ def test_split_polygons_arguments():
         split_polygons(series([box(0, 0, 1, 1)]), 0)
     with pytest.raises(ValueError, match="Polygon"):
         split_polygons(series([LineString([(0, 0), (9, 9)])]), 1)
+
+
+# a square with a spike 0.5 wide on its right side
+SPIKY = box(0, 0, 10, 10).union(box(10, 4, 18, 4.5))
+
+
+def test_remove_spikes_keeps_the_rest_of_the_outline():
+    square = box(0, 0, 10, 10)
+    data = series([SPIKY, square, None], index=[3, 3, 1], name="shape")
+
+    res = remove_spikes(data, 2.0)
+
+    assert res.index.tolist() == [3, 3, 1]
+    assert res.name == "shape"
+    assert res.crs == data.crs
+    assert res.iloc[0].equals(square)
+    assert res.iloc[1] is square
+    assert res.iloc[2] is None
+
+
+def test_remove_spikes_leaves_what_is_kept_and_sharp_corners():
+    triangle = Polygon([(0, 0), (20, 0), (0, 12)])
+    road = series([box(9, 4, 30, 4.5)])
+
+    res = remove_spikes(series([SPIKY]), 2.0, kept=road)
+    corner = remove_spikes(series([triangle]), 1.0, min_area=2.0)
+
+    assert res.iloc[0].equals(SPIKY)
+    assert corner.iloc[0].equals(triangle)
+
+
+def test_remove_spikes_narrow_polygons_and_errors():
+    narrow = series([box(0, 0, 10, 1)])
+
+    assert remove_spikes(narrow, 2.0).iloc[0].is_empty
+    assert remove_spikes(series([SPIKY]), 0.4).iloc[0].equals(SPIKY)
+    with pytest.raises(ValueError, match="width"):
+        remove_spikes(narrow, -1.0)
+
+
+def test_remove_spikes_in_threads():
+    data = series([SPIKY] * 300)
+
+    res = remove_spikes(data, 2.0, threads=4)
+
+    assert res.geom_equals(series([box(0, 0, 10, 10)] * 300)).all()

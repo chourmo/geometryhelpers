@@ -37,6 +37,7 @@ from .polygons import (
     close_slits,
     remove_overlaps,
     remove_polygons,
+    remove_spikes,
     split_polygons,
     union_by_group,
 )
@@ -94,6 +95,7 @@ __all__ = [
     "ray_distances",
     "remove_overlaps",
     "remove_polygons",
+    "remove_spikes",
     "replace_ends",
     "points_at_interval",
     "pythagore_distance",

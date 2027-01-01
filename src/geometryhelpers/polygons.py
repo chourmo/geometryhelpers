@@ -121,6 +121,71 @@ def close_slits(
     return _like(values, polygons)
 
 
+def remove_spikes(
+    polygons: gpd.GeoSeries,
+    width: float,
+    kept: gpd.GeoSeries | None = None,
+    min_area: float | None = None,
+    threads: int = 1,
+) -> gpd.GeoSeries:
+    """Polygons without their parts narrower than a width, such as spikes.
+
+    The narrow parts are those that a shrink and grow of half of the width, with
+    mitred corners, does not give back. Only they are cut from the polygons: the
+    rest keeps its outline. A narrow passage is cut too, which splits a polygon
+    in two, and a polygon narrower than width becomes empty. Z coordinates are
+    not kept.
+
+    Parameters
+    ----------
+    polygons : geopandas.GeoSeries
+        Polygon or MultiPolygon geometries, missing ones stay missing. Invalid
+        ones are made valid.
+    width : float
+        Parts narrower than this are removed, in the units of the CRS.
+    kept : geopandas.GeoSeries, optional
+        Polygons whose area is never removed, such as roads narrower than width,
+        in any number and order.
+    min_area : float, optional
+        Smallest narrow part removed, so that the sharp corners stay as they are.
+        A quarter of the square of width by default.
+    threads : int, default 1
+        Number of threads, 0 for one by processor. Keep 1 when the caller already
+        runs in threads.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        Polygons or MultiPolygons, with the index, name and CRS of polygons. A
+        polygon without narrow part is returned as it is.
+    """
+    if width < 0:
+        raise ValueError("width must be positive")
+    if min_area is None:
+        min_area = width**2 / 4
+    values = shapely.make_valid(np.asarray(polygons.values))
+    options = {"join_style": "mitre", "mitre_limit": 2}
+    # growing back exactly: a spike is cut at its base, and min_area leaves aside the
+    # slivers of the computation along the outlines
+    wide = in_threads(shapely.buffer, values, -width / 2, threads=threads, **options)
+    wide = in_threads(shapely.buffer, wide, width / 2, threads=threads, **options)
+    thin = in_threads(shapely.difference, values, wide, threads=threads)
+    if kept is not None:
+        thin = remove_polygons(
+            gpd.GeoSeries(thin), gpd.GeoSeries(kept.values), threads=threads
+        ).to_numpy()
+    parts, index = shapely.get_parts(thin, return_index=True)
+    narrow = (shapely.area(parts) > min_area) & (
+        shapely.get_type_id(parts) == shapely.GeometryType.POLYGON
+    )
+    res = np.asarray(polygons.values).copy()
+    rows, local = np.unique(index[narrow], return_inverse=True)
+    if len(rows):
+        spikes = union_by_group(gpd.GeoSeries(parts[narrow]), local).to_numpy()
+        res[rows] = shapely.difference(values[rows], spikes)
+    return _like(res, polygons)
+
+
 def union_by_group(polygons: gpd.GeoSeries, group, threads: int = 1) -> gpd.GeoSeries:
     """Union of the polygons of each group, vectorized.
 
