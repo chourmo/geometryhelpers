@@ -8,6 +8,9 @@ import shapely
 from ._labels import take_labels
 from .validation import is_linestring
 
+# what is closer to the end of a line, or to the line, is on it
+_END = 0.01
+
 
 def _linear_positions_fast_path(res, id, relative):
     """Compute positions when IDs are sorted and groups are contiguous."""
@@ -544,6 +547,109 @@ def distance_profile(a: gpd.GeoSeries, b: gpd.GeoSeries, step: float) -> pd.Data
             "position": position,
             "distance": shapely.distance(points, vb[row]),
             "position_b": shapely.line_locate_point(vb[row], points),
+        }
+    )
+
+
+def side_distances(
+    lines: gpd.GeoSeries,
+    others: gpd.GeoSeries,
+    step: float,
+    max_distance: float,
+    spacing: float = 1.0,
+    on_line: bool = True,
+) -> pd.DataFrame:
+    """Distance from lines to what is on their left and on their right, by parts of
+    step along them, vectorized.
+
+    No ray is cast: each vertex of others counts in the part of the line in front of
+    it. A side is then bounded by the nearest vertex of each part, whatever its
+    direction. See perpendicular_rays and RayCaster for the exact distance at a
+    position.
+
+    Parameters
+    ----------
+    lines : geopandas.GeoSeries
+        LineString geometries in a projected CRS, missing or empty ones have no part.
+    others : geopandas.GeoSeries
+        Geometries of any type in the same CRS, such as the outlines of polygons.
+    step : float
+        Length of the parts, greater than 0; the last part of a line is shorter.
+    max_distance : float
+        Largest distance measured, greater than 0.
+    spacing : float, default 1
+        Largest distance between two vertices of others, which get more if needed.
+        Smaller than step, or a part may miss what is in front of it.
+    on_line : bool, default True
+        False to leave out the vertices on the line itself, when others has the
+        lines too.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row by part, in the order of lines: ``line`` (index label), ``start`` and
+        ``end`` (positions along the line), ``left`` and ``right``, NaN when nothing is
+        within max_distance. What is beyond the ends of a line is left out.
+
+    Examples
+    --------
+    >>> from shapely import box
+    >>> street = gpd.GeoSeries.from_wkt(["LINESTRING (0 0, 4 0)"], crs=2154)
+    >>> houses = gpd.GeoSeries([box(0, 3, 2, 9)], crs=2154)
+    >>> side_distances(street, houses, step=2, max_distance=10)
+       line  start  end  left  right
+    0     0    0.0  2.0   3.0    NaN
+    1     0    2.0  4.0   3.0    NaN
+    """
+    values = _linestring_array(lines, "lines")
+    if not isinstance(others, gpd.GeoSeries):
+        raise TypeError("others must be a GeoSeries")
+    if lines.crs is not None and others.crs is not None and lines.crs != others.crs:
+        raise ValueError("lines and others must have the same CRS")
+    for name, value in (
+        ("step", step),
+        ("max_distance", max_distance),
+        ("spacing", spacing),
+    ):
+        if not (np.isfinite(value) and value > 0):
+            raise ValueError(f"{name} must be a finite number greater than 0")
+
+    size = np.nan_to_num(shapely.length(values))
+    xy = shapely.segmentize(np.asarray(others.array), spacing)
+    points = shapely.points(np.unique(shapely.get_coordinates(xy), axis=0))
+    i, j = shapely.STRtree(points).query(
+        values, predicate="dwithin", distance=max_distance
+    )
+    at = shapely.line_locate_point(values[i], points[j])
+    # the nearest position of what is beyond an end is this end
+    front = (at > _END) & (at < size[i] - _END)
+    i, j, at = i[front], j[front], at[front]
+    foot, before, after = (
+        shapely.get_coordinates(shapely.line_interpolate_point(values[i], x))
+        for x in (at, np.maximum(at - 0.1, 0), np.minimum(at + 0.1, size[i]))
+    )
+    way, out = after - before, shapely.get_coordinates(points[j]) - foot
+    distance = np.hypot(out[:, 0], out[:, 1])
+    side = np.where(way[:, 0] * out[:, 1] - way[:, 1] * out[:, 0] > 0, 0, 1)
+    if not on_line:
+        away = distance > _END
+        i, at, distance, side = i[away], at[away], distance[away], side[away]
+
+    count = np.ceil(size / step).astype(int)
+    first = np.cumsum(count) - count
+    row = np.repeat(np.arange(len(values)), count)
+    start = (np.arange(len(row)) - first[row]) * float(step)
+    nearest = np.full((len(row), 2), np.inf)
+    part = first[i] + np.minimum((at // step).astype(int), count[i] - 1)
+    np.minimum.at(nearest, (part, side), distance)
+    nearest[np.isinf(nearest)] = np.nan
+    return pd.DataFrame(
+        {
+            "line": lines.index.take(row),
+            "start": start,
+            "end": np.minimum(start + step, size[row]),
+            "left": nearest[:, 0],
+            "right": nearest[:, 1],
         }
     )
 

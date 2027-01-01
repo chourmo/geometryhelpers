@@ -52,13 +52,17 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
   obstacle of each ray, or all the crossings. It takes lines, or the columns `x`,
   `y`, `dx` and `dy` given by `perpendicular_rays` (`geometry=False`) and by
   `outward_rays`, the rays leaving the outline of polygons.
+- `side_distances` gives the distance from lines to what is on their left and on
+  their right, by parts along them, without rays, and `side_buffers` the polygon
+  around lines with its own width on each side.
 - `line_vectors` gives the vector between two positions along lines, and
   `replace_ends` moves the ends of lines.
 - `clean_polygons`, `close_slits` and `union_by_group` tidy and merge
   polygons; `remove_overlaps` cuts them so that none overlaps another, by
   priority, each one keeping an optional core, and `remove_polygons` cuts
   geometries by the polygons they touch. `remove_spikes` cuts the parts of
-  polygons narrower than a width.
+  polygons narrower than a width, and `touching_parts` the parts away from a
+  geometry. `nearest_parts` shares polygons between lines, by distance.
 - `split_polygons` cuts the wide polygons along a grid: a land cover has some with a
   million points, that slow down every index and every reading of a small area.
 - `in_threads` applies a vectorized function to parts of the rows in several

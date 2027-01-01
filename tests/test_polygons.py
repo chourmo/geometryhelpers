@@ -15,9 +15,12 @@ from shapely.geometry import (
 from geometryhelpers import (
     clean_polygons,
     close_slits,
+    nearest_parts,
     remove_overlaps,
     remove_spikes,
+    side_buffers,
     split_polygons,
+    touching_parts,
     union_by_group,
 )
 
@@ -325,3 +328,85 @@ def test_remove_spikes_in_threads():
     res = remove_spikes(data, 2.0, threads=4)
 
     assert res.geom_equals(series([box(0, 0, 10, 10)] * 300)).all()
+
+
+def test_side_buffers():
+    line = LineString([(0, 0), (10, 0)])
+    lines = series([line, line, None, line], index=[2, 2, 5, 1], name="band")
+
+    res = side_buffers(lines, [3, 0, 1, 0], np.array([1, 2, 1, 0]))
+
+    assert res.index.tolist() == [2, 2, 5, 1]
+    assert res.name == "band" and res.crs == lines.crs
+    assert res.iloc[0].equals(box(0, -1, 10, 3))
+    assert res.iloc[1].equals(box(0, -2, 10, 0))
+    assert res.iloc[2] is None
+    assert res.iloc[3].is_empty
+    assert side_buffers(lines, 2, 2).iloc[0].equals(box(0, -2, 10, 2))
+    for width in (-1, np.nan):
+        with pytest.raises(ValueError, match="left"):
+            side_buffers(lines, width, 1)
+
+
+def test_touching_parts():
+    line = LineString([(0, 0), (1, 0)])
+    two = MultiPolygon([box(0, 0, 1, 1), box(5, 0, 6, 1)])
+    mixed = GeometryCollection([two, line])
+    shapes = series([two, mixed, box(0, 3, 1, 4), None], index=[4, 4, 1, 0], name="s")
+    lines = series([line] * 4)
+
+    res = touching_parts(shapes, lines)
+
+    assert res.index.tolist() == [4, 4, 1, 0]
+    assert res.name == "s" and res.crs == shapes.crs
+    assert res.iloc[0].equals(box(0, 0, 1, 1)) and res.iloc[1].equals(res.iloc[0])
+    assert res.iloc[2] is None and res.iloc[3] is None
+    assert touching_parts(shapes, lines, 3).iloc[2].equals(box(0, 3, 1, 4))
+    with pytest.raises(ValueError, match="length"):
+        touching_parts(shapes, lines.iloc[:2])
+
+
+def test_nearest_parts():
+    square, other = box(0, 0, 10, 10), box(20, 0, 24, 4)
+    lines = series(
+        [
+            LineString([(0, 0), (0, 10)]),
+            LineString([(21, 1), (22, 1)]),
+            LineString([(10, 0), (10, 10)]),
+            Point(23, 3),
+        ],
+        index=["left", "a", "right", "b"],
+    )
+    polygons = series([square, other], index=[8, 3])
+
+    res = nearest_parts(polygons, lines, [8, 3, 8, 3], spacing=0.5)
+
+    assert res.index.tolist() == lines.index.tolist() and res.crs == polygons.crs
+    assert res["left"].symmetric_difference(box(0, 0, 5, 10)).area < 1e-6
+    assert res["right"].symmetric_difference(box(5, 0, 10, 10)).area < 1e-6
+    assert res["a"].area + res["b"].area == pytest.approx(other.area)
+    assert res["a"].intersection(res["b"]).area < 1e-9
+
+
+def test_nearest_parts_one_line_and_errors():
+    polygons = series([box(0, 0, 1, 1)])
+
+    alone = nearest_parts(polygons, series([Point(0, 0)]), [0])
+    far = nearest_parts(polygons, series([Point(0, 0), Point(99, 0)]), [0, 0])
+
+    assert alone.iloc[0].equals(polygons.iloc[0])
+    assert far.iloc[0].equals(polygons.iloc[0]) and far.iloc[1] is None
+    with pytest.raises(ValueError, match="label"):
+        nearest_parts(polygons, series([Point(0, 0)]), [7])
+    with pytest.raises(ValueError, match="spacing"):
+        nearest_parts(polygons, series([Point(0, 0)]), [0], spacing=0)
+
+
+def test_side_buffers_of_an_almost_closed_line():
+    xy = [(95.3, 92), (140.5, 60.4), (141, 55.9), (128.5, 46.2), (95.3 + 2e-10, 92)]
+    lines = gpd.GeoSeries([LineString([(x + 898900, y + 6249900) for x, y in xy])])
+
+    res = side_buffers(lines, 2.0, 2.0)
+
+    assert res.is_valid.all()
+    assert res.area[0] == pytest.approx(4 * lines.length[0], rel=0.1)

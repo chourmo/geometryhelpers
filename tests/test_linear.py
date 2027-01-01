@@ -607,3 +607,76 @@ def test_replace_ends():
     assert not flat.has_z.any()
     with pytest.raises(ValueError, match="length of lines"):
         replace_ends(lines, start[1:])
+
+
+# side_distances
+def test_side_distances_sides_parts_and_labels(projected_crs):
+    from geometryhelpers import side_distances
+
+    lines = gpd.GeoSeries(
+        [LineString([(0, 0), (10, 0)]), None, LineString([(10, 0), (0, 0)])],
+        index=["a", "b", "c"],
+        crs=projected_crs,
+    )
+    wall = gpd.GeoSeries([LineString([(-5, 3), (4.5, 3)])], crs=projected_crs)
+
+    res = side_distances(lines, wall, step=4, max_distance=5)
+
+    assert res["line"].tolist() == ["a", "a", "a", "c", "c", "c"]
+    assert res["start"].tolist() == [0, 4, 8] * 2
+    assert res["end"].tolist() == [4, 8, 10] * 2
+    # the same wall is on the left of a line, and on the right of the reversed one
+    np.testing.assert_allclose(res["left"], [3, 3, np.nan] + [np.nan] * 3)
+    np.testing.assert_allclose(res["right"], [np.nan] * 3 + [np.nan, 3, 3])
+
+
+def test_side_distances_close_to_rays(projected_crs):
+    from shapely import box
+
+    from geometryhelpers import RayCaster, perpendicular_rays, side_distances
+
+    lines = gpd.GeoSeries([LineString([(0, 0), (40, 3)])], crs=projected_crs)
+    houses = gpd.GeoSeries(
+        [box(5, 6, 15, 12), box(18, 9, 38, 12), box(0, -9, 40, -5)], crs=projected_crs
+    )
+    rays = perpendicular_rays(lines, 1.0, 30.0, geometry=False)
+    hits = RayCaster(houses).first(rays)["distance"]
+    expected = hits.groupby([rays["side"], (rays["position"] // 2).astype(int)]).min()
+
+    res = side_distances(lines, houses, 2.0, 30.0, spacing=0.1)
+
+    for side, name in ((1, "left"), (-1, "right")):
+        one = expected[side].reindex(range(4, 7))
+        np.testing.assert_allclose(res[name].iloc[4:7], one, atol=0.15)
+
+
+def test_side_distances_without_the_lines_themselves(projected_crs):
+    from geometryhelpers import side_distances
+
+    lines = gpd.GeoSeries(
+        [LineString([(0, 0), (4, 0)]), LineString([(0, 6), (4, 6)])],
+        crs=projected_crs,
+    )
+
+    res = side_distances(lines, lines, 4, 10, on_line=False)
+
+    np.testing.assert_allclose(res["left"], [6, np.nan])
+    np.testing.assert_allclose(res["right"], [np.nan, 6])
+    assert side_distances(lines, lines, 4, 10)["right"].tolist() == [0, 0]
+
+
+def test_side_distances_empty_and_errors(projected_crs):
+    from geometryhelpers import side_distances
+
+    lines = gpd.GeoSeries([LineString([(0, 0), (4, 0)])], crs=projected_crs)
+    nothing = gpd.GeoSeries([], crs=projected_crs)
+
+    assert side_distances(nothing, lines, 2, 5).empty
+    far = side_distances(lines, nothing, 2, 5)[["left", "right"]]
+    assert far.isna().to_numpy().all()
+    with pytest.raises(ValueError, match="step"):
+        side_distances(lines, lines, 0, 5)
+    with pytest.raises(ValueError, match="CRS"):
+        side_distances(lines, lines.set_crs(2154, allow_override=True), 2, 5)
+    with pytest.raises(TypeError, match="others"):
+        side_distances(lines, lines.to_numpy(), 2, 5)

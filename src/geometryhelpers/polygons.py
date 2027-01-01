@@ -186,6 +186,136 @@ def remove_spikes(
     return _like(res, polygons)
 
 
+def side_buffers(lines: gpd.GeoSeries, left, right) -> gpd.GeoSeries:
+    """Polygon around each line, with its own width on each side, vectorized.
+
+    The ends are flat and the corners are mitred.
+
+    Parameters
+    ----------
+    lines : geopandas.GeoSeries
+        LineString geometries in a projected CRS, missing ones stay missing.
+    left, right : float, pandas.Series or array-like
+        Width on each side, following the direction of the line: one value or one per
+        line, by position, 0 or more.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        Polygons or MultiPolygons, with the index, name and CRS of lines. Empty
+        without width.
+    """
+    # two ends apart by a rounding error make an invalid side
+    values = shapely.transform(np.asarray(lines.array), lambda x: x.round(6))
+    sides = []
+    for name, width, sign in (("left", left, 1), ("right", right, -1)):
+        width = np.broadcast_to(np.asarray(width, dtype="float64"), len(values))
+        if not (width >= 0).all():
+            raise ValueError(f"{name} must be 0 or more, without missing value")
+        options = {"single_sided": True, "join_style": "mitre", "mitre_limit": 2}
+        side = shapely.buffer(values, sign * width, **options)
+        # a width of 0 is a buffer on both sides for GEOS
+        side[(width == 0) & ~shapely.is_missing(values)] = shapely.Polygon()
+        sides.append(side)
+    return _like(shapely.union(*sides), lines)
+
+
+def touching_parts(
+    polygons: gpd.GeoSeries, others: gpd.GeoSeries, distance: float = 0.0
+) -> gpd.GeoSeries:
+    """Polygons without their parts away from the geometry of the same row, vectorized.
+
+    For example the polygons of streets, without what an obstacle cuts from them.
+
+    Parameters
+    ----------
+    polygons : geopandas.GeoSeries
+        Polygons, MultiPolygons or collections, whose lines and points are dropped.
+        Invalid ones are made valid, missing ones stay missing.
+    others : geopandas.GeoSeries
+        Geometries of any type, of the same length (rows by position).
+    distance : float, default 0
+        The parts at this distance or closer are kept.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        Polygons or MultiPolygons, with the index, name and CRS of polygons. Missing
+        when no part is kept.
+    """
+    if len(polygons) != len(others):
+        raise ValueError("polygons and others must have the same length")
+    values = shapely.make_valid(np.asarray(polygons.array))
+    parts, row = shapely.get_parts(values, return_index=True)
+    # the MultiPolygons inside a collection
+    parts, inner = shapely.get_parts(parts, return_index=True)
+    row = row[inner]
+    kept = shapely.get_type_id(parts) == shapely.GeometryType.POLYGON
+    kept &= shapely.dwithin(parts, np.asarray(others.array)[row], distance)
+    return _like(_multipolygons(parts[kept], row[kept], len(values)), polygons)
+
+
+def nearest_parts(
+    polygons: gpd.GeoSeries, lines: gpd.GeoSeries, polygon, spacing: float = 5.0
+) -> gpd.GeoSeries:
+    """Share polygons between lines: each one gets the part of its polygon that is
+    nearer to it than to the other lines, vectorized.
+
+    Parameters
+    ----------
+    polygons : geopandas.GeoSeries
+        Valid Polygon or MultiPolygon geometries, with a unique index.
+    lines : geopandas.GeoSeries
+        Geometries of any type but missing or empty, in the same CRS.
+    polygon : array-like
+        Index label of the polygon shared by each line.
+    spacing : float, default 5
+        Largest distance between two vertices of the lines, which get more if needed:
+        the limit between two lines is only exact between their vertices.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        Polygons or MultiPolygons, with the index of lines and the CRS of polygons,
+        missing for a line without any part. Without what touches no line, the parts
+        of a polygon cover it without overlaps.
+    """
+    if not spacing > 0:
+        raise ValueError("spacing must be greater than 0")
+    row = polygons.index.get_indexer(pd.Index(polygon))
+    if len(row) != len(lines) or (row < 0).any():
+        raise ValueError("polygon must have a label of polygons for each line")
+    shapes = shapely.segmentize(np.asarray(lines.array), spacing)
+    xy, line = shapely.get_coordinates(shapes, return_index=True)
+    points = pd.DataFrame({"row": row[line], "x": xy[:, 0], "y": xy[:, 1]})
+    # a point shared by lines goes to the first one
+    points = points.assign(line=line).drop_duplicates(["row", "x", "y"])
+    points = points.sort_values("row", kind="stable")
+    keys, first, code = np.unique(points["row"], return_index=True, return_inverse=True)
+    count = np.diff(np.r_[first, len(points)])
+    sites = shapely.points(points[["x", "y"]].to_numpy())
+    shapes = np.asarray(polygons.array)[keys]
+    cells = np.full(len(points), None, dtype=object)
+    # a lone point gets all of its polygon
+    lone = count[code] == 1
+    cells[lone] = shapes[code[lone]]
+    if not lone.all():
+        groups = np.unique(code[~lone], return_inverse=True)[1]
+        several = count > 1
+        found = shapely.voronoi_polygons(
+            shapely.multipoints(sites[~lone], indices=groups),
+            extend_to=shapely.envelope(shapes[several]),
+            ordered=True,
+        )
+        cells[~lone] = shapely.get_parts(found)
+        cells[~lone] = shapely.intersection(cells[~lone], shapes[code[~lone]])
+    parts = union_by_group(gpd.GeoSeries(cells), points["line"].to_numpy())
+    res = np.full(len(lines), None, dtype=object)
+    res[parts.index.to_numpy()] = parts.to_numpy()
+    res[shapely.is_empty(res)] = None
+    return gpd.GeoSeries(res, index=lines.index, crs=polygons.crs)
+
+
 def union_by_group(polygons: gpd.GeoSeries, group, threads: int = 1) -> gpd.GeoSeries:
     """Union of the polygons of each group, vectorized.
 
