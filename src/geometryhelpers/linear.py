@@ -555,7 +555,7 @@ def side_distances(
     lines: gpd.GeoSeries,
     others: gpd.GeoSeries,
     step: float,
-    max_distance: float,
+    max_distance,
     spacing: float = 1.0,
     on_line: bool = True,
 ) -> pd.DataFrame:
@@ -575,8 +575,9 @@ def side_distances(
         Geometries of any type in the same CRS, such as the outlines of polygons.
     step : float
         Length of the parts, greater than 0; the last part of a line is shorter.
-    max_distance : float
-        Largest distance measured, greater than 0.
+    max_distance : float, pandas.Series or array-like
+        Largest distance measured, greater than 0: one value or one per line, by
+        position.
     spacing : float, default 1
         Largest distance between two vertices of others, which get more if needed.
         Smaller than step, or a part may miss what is in front of it.
@@ -611,25 +612,38 @@ def side_distances(
         ("max_distance", max_distance),
         ("spacing", spacing),
     ):
-        if not (np.isfinite(value) and value > 0):
+        if not (np.isfinite(value).all() and (np.asarray(value) > 0).all()):
             raise ValueError(f"{name} must be a finite number greater than 0")
+    reach = np.broadcast_to(np.asarray(max_distance, dtype="float64"), len(values))
 
     size = np.nan_to_num(shapely.length(values))
-    xy = shapely.segmentize(np.asarray(others.array), spacing)
-    points = shapely.points(np.unique(shapely.get_coordinates(xy), axis=0))
-    i, j = shapely.STRtree(points).query(
-        values, predicate="dwithin", distance=max_distance
-    )
+    # much faster than a distance to the lines. The buffer of a closed line may be that
+    # of a ring, without what the line covers twice
+    closed = shapely.is_closed(values)
+    bands = np.where(closed, None, shapely.buffer(values, reach * 1.01))
+    others = np.asarray(others.array)
+    around = np.where(closed, shapely.buffer(shapely.envelope(values), reach), bands)
+    near = np.unique(shapely.STRtree(others).query(around)[1])
+    xy = shapely.get_coordinates(shapely.segmentize(others[near], spacing))
+    points = shapely.points(xy)
+    tree = shapely.STRtree(points)
+    i, j = tree.query(bands, predicate="intersects")
+    if closed.any():
+        rings = np.where(closed, values, None)
+        more = tree.query(rings, predicate="dwithin", distance=reach)
+        i, j = np.r_[i, more[0]], np.r_[j, more[1]]
     at = shapely.line_locate_point(values[i], points[j])
     # the nearest position of what is beyond an end is this end
     front = (at > _END) & (at < size[i] - _END)
     i, j, at = i[front], j[front], at[front]
-    foot, before, after = (
+    distance = shapely.distance(values[i], points[j])
+    near = distance <= reach[i]
+    i, j, at, distance = i[near], j[near], at[near], distance[near]
+    before, after = (
         shapely.get_coordinates(shapely.line_interpolate_point(values[i], x))
-        for x in (at, np.maximum(at - 0.1, 0), np.minimum(at + 0.1, size[i]))
+        for x in (np.maximum(at - 0.1, 0), np.minimum(at + 0.1, size[i]))
     )
-    way, out = after - before, shapely.get_coordinates(points[j]) - foot
-    distance = np.hypot(out[:, 0], out[:, 1])
+    way, out = after - before, shapely.get_coordinates(points[j]) - (before + after) / 2
     side = np.where(way[:, 0] * out[:, 1] - way[:, 1] * out[:, 0] > 0, 0, 1)
     if not on_line:
         away = distance > _END

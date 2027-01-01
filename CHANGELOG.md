@@ -3,6 +3,11 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `side_distances` is more than twice as fast: only the points around the lines are
+  read. `max_distance` may have one value by line.
+
 ## 0.4.24 (2027-01-01)
 
 - `side_distances`: distance from lines to what is on their left and on their right, by

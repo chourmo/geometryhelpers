@@ -680,3 +680,31 @@ def test_side_distances_empty_and_errors(projected_crs):
         side_distances(lines, lines.set_crs(2154, allow_override=True), 2, 5)
     with pytest.raises(TypeError, match="others"):
         side_distances(lines, lines.to_numpy(), 2, 5)
+
+
+def test_side_distances_by_line():
+    from geometryhelpers import side_distances
+
+    lines = gpd.GeoSeries.from_wkt(["LINESTRING (0 0, 4 0)", "LINESTRING (0 9, 4 9)"])
+    walls = gpd.GeoSeries.from_wkt(["LINESTRING (0 4, 4 4)"])
+
+    res = side_distances(lines, walls, 4, [3, 6])
+
+    assert res["left"].isna().all()
+    assert res["right"].isna().tolist() == [True, False]
+    with pytest.raises(ValueError, match="max_distance"):
+        side_distances(lines, walls, 4, [3, np.nan])
+
+
+def test_side_distances_of_a_line_that_comes_back():
+    # GEOS makes an empty buffer around a part of it
+    from geometryhelpers import side_distances
+
+    lines = gpd.GeoSeries.from_wkt(["LINESTRING (0 0, 50 0, 90 5, 50 0, 0 0)"])
+    walls = gpd.GeoSeries.from_wkt(["LINESTRING (-5 8, 95 8)"])
+
+    res = side_distances(lines, walls, 10, 20)
+
+    assert res["left"].between(3, 8.1).any()
+    near = res[res["end"] < 45]
+    assert near["left"].to_numpy() == pytest.approx(8)
