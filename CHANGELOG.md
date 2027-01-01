@@ -3,7 +3,7 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
-## Unreleased
+## 0.4.24 (2027-01-01)
 
 - `side_distances`: distance from lines to what is on their left and on their right, by
   parts along them, without casting rays.
