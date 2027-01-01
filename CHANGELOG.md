@@ -3,6 +3,11 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `remove_spikes`: polygons without their parts narrower than a width, such as
+  spikes, keeping the areas given.
+
 ## 0.4.22 (2026-12-31)
 
 - `split_polygons`: the wide polygons cut along a grid, the index label of a polygon

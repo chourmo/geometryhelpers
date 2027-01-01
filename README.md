@@ -57,7 +57,8 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 - `clean_polygons`, `close_slits` and `union_by_group` tidy and merge
   polygons; `remove_overlaps` cuts them so that none overlaps another, by
   priority, each one keeping an optional core, and `remove_polygons` cuts
-  geometries by the polygons they touch.
+  geometries by the polygons they touch. `remove_spikes` cuts the parts of
+  polygons narrower than a width.
 - `split_polygons` cuts the wide polygons along a grid: a land cover has some with a
   million points, that slow down every index and every reading of a small area.
 - `in_threads` applies a vectorized function to parts of the rows in several
