@@ -66,6 +66,7 @@ def linear_positions(df: gpd.GeoDataFrame, id, length=None, relative=True):
 
 
 _MISSING = -1
+_POINT = 0
 _LINESTRING = 1
 _MULTILINESTRING = 5
 
@@ -668,6 +669,49 @@ def side_distances(
     )
 
 
+def _line_parts(points, lines, max_distance) -> tuple[np.ndarray, ...]:
+    """Parts of the lines, so that a side is never measured across a gap, with the
+    row of their line and their position along it; points, lines and max_distance
+    are checked"""
+    for name, series in (("points", points), ("lines", lines)):
+        if not isinstance(series, gpd.GeoSeries):
+            raise TypeError(f"{name} must be a GeoSeries")
+    if points.crs is not None and lines.crs is not None and points.crs != lines.crs:
+        raise ValueError("points and lines must have the same CRS")
+    if not max_distance > 0:
+        raise ValueError("max_distance must be greater than 0")
+    values = np.asarray(lines.array)
+    types = shapely.get_type_id(values)
+    if not np.isin(types, [_MISSING, _LINESTRING, _MULTILINESTRING]).all():
+        raise ValueError("lines must contain LineString or MultiLineString geometries")
+    parts, owner = shapely.get_parts(values, return_index=True)
+    total = np.concatenate([[0.0], np.cumsum(shapely.length(parts))])
+    return parts, owner, total[:-1] - total[np.searchsorted(owner, owner)]
+
+
+def _along_side(points: np.ndarray, parts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Position of each point along the line of the same row, and its side: 1 left,
+    -1 right, 0 on the line or in its extension"""
+    along = shapely.line_locate_point(parts, points)
+    # tangent from two points around the projection
+    length = shapely.length(parts)
+    step = np.minimum(length / 2, 1e-3)
+    before, after, foot = (
+        shapely.get_coordinates(shapely.line_interpolate_point(parts, at))
+        for at in (
+            np.maximum(along - step, 0),
+            np.minimum(along + step, length),
+            along,
+        )
+    )
+    tangent = after - before
+    norm = np.hypot(tangent[:, 0], tangent[:, 1])
+    to_point = shapely.get_coordinates(points) - foot
+    cross = tangent[:, 0] * to_point[:, 1] - tangent[:, 1] * to_point[:, 0]
+    away = np.divide(cross, norm, out=np.zeros_like(cross), where=norm > 0)
+    return along, np.where(np.abs(away) <= 1e-6, 0, np.sign(away)).astype("int8")
+
+
 def locate_points(
     points: gpd.GeoSeries, lines: gpd.GeoSeries, max_distance: float | None = None
 ) -> pd.DataFrame:
@@ -705,27 +749,14 @@ def locate_points(
     ValueError
         If lines contains other geometries than lines, the CRS differ or
         max_distance is not greater than 0.
+
+    See Also
+    --------
+    nearby_lines : All the lines within a distance, not the nearest one only.
     """
-    for name, series in (("points", points), ("lines", lines)):
-        if not isinstance(series, gpd.GeoSeries):
-            raise TypeError(f"{name} must be a GeoSeries")
-    if points.crs is not None and lines.crs is not None and points.crs != lines.crs:
-        raise ValueError("points and lines must have the same CRS")
     if max_distance is None:
         max_distance = np.inf
-    if not max_distance > 0:
-        raise ValueError("max_distance must be greater than 0")
-    values = np.asarray(lines.array)
-    types = shapely.get_type_id(values)
-    if not np.isin(types, [_MISSING, _LINESTRING, _MULTILINESTRING]).all():
-        raise ValueError("lines must contain LineString or MultiLineString geometries")
-
-    # one row per part, so that a side is never measured across a gap
-    parts, owner = shapely.get_parts(values, return_index=True)
-    length = shapely.length(parts)
-    total = np.concatenate([[0.0], np.cumsum(length)])
-    first = np.searchsorted(owner, owner)
-    offset = total[:-1] - total[first]
+    parts, owner, offset = _line_parts(points, lines, max_distance)
     kept = np.flatnonzero(~shapely.is_empty(parts))
 
     geoms = np.asarray(points.array)
@@ -747,28 +778,11 @@ def locate_points(
         )
         row, part = valid[found], kept[near]
         inside = shapely.point_on_surface(geoms[row])
-        along = shapely.line_locate_point(parts[part], inside)
-
-        # tangent from two points around the projection
-        step = np.minimum(length[part] / 2, 1e-3)
-        before, after, foot = (
-            shapely.get_coordinates(shapely.line_interpolate_point(parts[part], at))
-            for at in (
-                np.maximum(along - step, 0),
-                np.minimum(along + step, length[part]),
-                along,
-            )
-        )
-        tangent = after - before
-        norm = np.hypot(tangent[:, 0], tangent[:, 1])
-        to_point = shapely.get_coordinates(inside) - foot
-        cross = tangent[:, 0] * to_point[:, 1] - tangent[:, 1] * to_point[:, 0]
-        offset_side = np.divide(cross, norm, out=np.zeros_like(cross), where=norm > 0)
+        along, side[row] = _along_side(inside, parts[part])
 
         line[row] = owner[part]
         distance[row] = dist
         position[row] = offset[part] + along
-        side[row] = np.where(np.abs(offset_side) <= 1e-6, 0, np.sign(offset_side))
         missing[row] = False
 
     return pd.DataFrame(
@@ -779,6 +793,102 @@ def locate_points(
             "side": pd.arrays.IntegerArray(side, missing),
         },
         index=points.index,
+    )
+
+
+def nearby_lines(
+    points: gpd.GeoSeries,
+    lines: gpd.GeoSeries,
+    max_distance: float,
+    max_lines: int | None = None,
+) -> pd.DataFrame:
+    """All the lines within a distance of each point, with the position along them
+    and the side, vectorized: the candidates to match the points to a network.
+
+    Parameters
+    ----------
+    points : geopandas.GeoSeries
+        Points, in a projected CRS; missing or empty ones have no line.
+    lines : geopandas.GeoSeries
+        LineString or MultiLineString geometries, in the same CRS; missing or
+        empty lines are ignored.
+    max_distance : float
+        Maximum distance, greater than 0.
+    max_lines : int, optional
+        Keep this number of lines for each point, the nearest ones; all if None.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per pair, in the order of points then by distance, with the index
+        labels of points (repeated) and the columns of `locate_points`: ``line``
+        (index label, Arrow-backed), ``distance``, ``position`` (along the line,
+        over all its parts) and ``side`` (1 left of the line, -1 right, following
+        its direction, 0 on the line or in its extension). A line is given once for
+        each point, at its nearest part; lines at equal distances are in their
+        order. For the opposite direction of a line, the position is its length
+        minus ``position``, and the side is ``-side``.
+
+    Raises
+    ------
+    TypeError
+        If points or lines is not a GeoSeries.
+    ValueError
+        If points contains other geometries than points, lines other geometries
+        than lines, the CRS differ, max_distance is not finite and greater than 0,
+        or max_lines is lower than 1.
+
+    See Also
+    --------
+    locate_points : The nearest line only, also for other geometries than points.
+
+    Examples
+    --------
+    >>> import geopandas as gpd
+    >>> from shapely import LineString, Point
+    >>> lines = gpd.GeoSeries(
+    ...     [LineString([(0, 0), (10, 0)]), LineString([(10, 5), (0, 5)])],
+    ...     index=["a", "b"],
+    ... )
+    >>> res = nearby_lines(gpd.GeoSeries([Point(2, 1)]), lines, 10)
+    >>> res["line"].tolist(), res["position"].tolist(), res["side"].tolist()
+    (['a', 'b'], [2.0, 8.0], [1, 1])
+    """
+    parts, owner, offset = _line_parts(points, lines, max_distance)
+    if not np.isfinite(max_distance):
+        raise ValueError("max_distance must be finite")
+    if max_lines is not None and max_lines < 1:
+        raise ValueError("max_lines must be at least 1")
+    geoms = np.asarray(points.array)
+    if not np.isin(shapely.get_type_id(geoms), [_MISSING, _POINT]).all():
+        raise ValueError("points must contain Point geometries")
+
+    row, part = shapely.STRtree(parts).query(
+        geoms, predicate="dwithin", distance=max_distance
+    )
+    distance = shapely.distance(geoms[row], parts[part])
+    order = np.lexsort((part, distance, row))
+    row, part, distance = row[order], part[order], distance[order]
+    if len(parts) > len(lines):
+        # the nearest part of each line
+        again = pd.DataFrame({"row": row, "line": owner[part]}).duplicated()
+        kept = ~again.to_numpy()
+        row, part, distance = row[kept], part[kept], distance[kept]
+    if max_lines is not None and len(row):
+        first = np.flatnonzero(np.r_[True, row[1:] != row[:-1]])
+        rank = np.arange(len(row)) - np.repeat(first, np.diff(np.r_[first, len(row)]))
+        kept = rank < max_lines
+        row, part, distance = row[kept], part[kept], distance[kept]
+    along, side = _along_side(geoms[row], parts[part])
+    index = points.index[row]
+    return pd.DataFrame(
+        {
+            "line": take_labels(lines.index, owner[part], index),
+            "distance": distance,
+            "position": offset[part] + along,
+            "side": side,
+        },
+        index=index,
     )
 
 
