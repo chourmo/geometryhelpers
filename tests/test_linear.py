@@ -403,6 +403,91 @@ def test_locate_points_rejects_bad_inputs():
         _located([Point(0, 0)], [LineString([(0, 0), (1, 0)])], max_distance=0)
 
 
+def _nearby(points, lines, max_distance, **kwargs):
+    from geometryhelpers import nearby_lines
+
+    return nearby_lines(
+        gpd.GeoSeries(points, index=[f"p{i}" for i in range(len(points))], crs=2154),
+        gpd.GeoSeries(lines, index=[f"l{i}" for i in range(len(lines))], crs=2154),
+        max_distance,
+        **kwargs,
+    )
+
+
+def test_nearby_lines_gives_all_the_lines_nearest_first():
+    lines = [
+        LineString([(0, 5), (10, 5)]),
+        LineString([(10, 0), (0, 0)]),
+        LineString([(0, 50), (10, 50)]),
+    ]
+    res = _nearby([Point(2, 1), Point(8, 5), Point(0, 90)], lines, 10)
+    assert res.index.tolist() == ["p0", "p0", "p1", "p1"]
+    assert res["line"].tolist() == ["l1", "l0", "l0", "l1"]
+    assert res["distance"].tolist() == [1, 4, 0, 5]
+    assert res["position"].tolist() == [8, 2, 8, 2]
+    assert res["side"].tolist() == [-1, -1, 0, -1]
+
+    nearest = _nearby([Point(2, 1), Point(8, 5)], lines, 10, max_lines=1)
+    assert nearest["line"].tolist() == ["l1", "l0"]
+
+
+def test_nearby_lines_distance_is_inclusive():
+    line = [LineString([(0, 0), (10, 0)])]
+    assert len(_nearby([Point(5, 3)], line, 3)) == 1
+    assert len(_nearby([Point(5, 3)], line, 2.9)) == 0
+
+
+def test_nearby_lines_multilinestring_is_given_once():
+    lines = [
+        LineString([(0, 3), (30, 3)]),
+        MultiLineString([[(0, 0), (10, 0)], [(12, 0), (30, 0)]]),
+    ]
+    res = _nearby([Point(11.5, 1)], lines, 10)
+    assert res["line"].tolist() == ["l1", "l0"]
+    # over the first part, at the start of the second one
+    assert res["position"].tolist() == [10, 11.5]
+
+
+def test_nearby_lines_first_one_is_the_nearest_line():
+    rng = np.random.default_rng(0)
+    points = [Point(*xy) for xy in rng.random((200, 2)) * 100]
+    lines = [LineString(xy) for xy in rng.random((80, 3, 2)) * 100]
+    res = _nearby(points, lines, 15)
+    first = res[~res.index.duplicated()]
+    near = _located(points, lines, max_distance=15)
+    near = near.set_axis([f"p{i}" for i in range(200)]).dropna()
+    assert first["line"].tolist() == near["line"].tolist()
+    for column in ("distance", "position", "side"):
+        np.testing.assert_allclose(
+            first[column].to_numpy(float), near[column].to_numpy(float)
+        )
+    # as many pairs as all the distances give
+    every = shapely.distance(np.array(points)[:, None], np.array(lines)[None])
+    assert len(res) == (every <= 15).sum()
+
+
+def test_nearby_lines_missing_values_and_empty_inputs():
+    line = LineString([(0, 0), (10, 0)])
+    res = _nearby([None, Point(), Point(0, 1)], [None, LineString(), line], 5)
+    assert res.index.tolist() == ["p2"]
+    assert res["line"].tolist() == ["l2"]
+    assert _nearby([], [line], 5).empty
+    assert _nearby([Point(0, 0)], [], 5).empty
+
+
+def test_nearby_lines_rejects_bad_inputs():
+    line = [LineString([(0, 0), (10, 0)])]
+    with pytest.raises(ValueError, match="Point"):
+        _nearby(line, line, 5)
+    with pytest.raises(ValueError, match="LineString"):
+        _nearby([Point(0, 0)], [Point(0, 0)], 5)
+    for distance in (0, np.inf, np.nan):
+        with pytest.raises(ValueError, match="max_distance"):
+            _nearby([Point(0, 0)], line, distance)
+    with pytest.raises(ValueError, match="max_lines"):
+        _nearby([Point(0, 0)], line, 5, max_lines=0)
+
+
 def _rays(lines, **kwargs):
     from geometryhelpers import perpendicular_rays
 

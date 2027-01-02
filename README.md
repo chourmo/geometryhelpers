@@ -46,6 +46,8 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
   lines; `nearest_points` finds the nearest target point (k-d tree, scipy);
   `locate_points` finds the nearest line of points or polygons, with the
   position along it and the side;
+  `nearby_lines` finds all the lines within a distance of points, with the same
+  measures, the candidates to match points to a network;
   `perpendicular_rays` builds the segments on both sides of lines every step,
   and `ray_distances` the distance to the first obstacle they touch.
   `RayCaster` prepares the obstacles once to cast rays many times: the first

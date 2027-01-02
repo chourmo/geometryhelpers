@@ -3,6 +3,12 @@
 Changes of geometryhelpers, by version. Versions are published on the
 `https://prefix.dev/urbandev` conda channel.
 
+## Unreleased
+
+- `nearby_lines`: all the lines within a distance of each point, or the nearest ones
+  only, with the position along them and the side, as `locate_points` does for the
+  nearest line.
+
 ## 0.4.25 (2027-01-01)
 
 - `side_distances` is more than twice as fast: only the points around the lines are
